@@ -26,14 +26,12 @@ struct TrackerView: View {
                             Text("Shabbos of \(formatGregorianDate(item.day, withYear: !inThisCycle))")
                                 .foregroundStyle(palette.muted)
                             Spacer()
-                            if inThisCycle {
-                                Button("Back to this week") {
-                                    withAnimation(.snappy) { app.select(nil) }
-                                }
-                                .underline()
-                                .foregroundStyle(palette.accent)
-                                .frame(minHeight: 44)
+                            Button("Back to this week") {
+                                withAnimation(.snappy) { app.setCycle(app.thisCycle) }
                             }
+                            .underline()
+                            .foregroundStyle(palette.accent)
+                            .frame(minHeight: 44)
                         }
                         .font(.footnote)
                         .padding(.horizontal, 6)
@@ -60,7 +58,14 @@ struct TrackerView: View {
                                 }
                             }
                         }
-                        CycleCard(rows: rows, item: item, weeklyRows: inThisCycle ? weeklyRows : [])
+                        CycleCard(rows: rows, item: item, weeklyRows: inThisCycle ? weeklyRows : []) { cycle in
+                            withAnimation(.snappy) {
+                                app.setCycle(cycle)
+                                // The cards above change height with the cycle, so keep the picker in view.
+                                proxy.scrollTo("cycle", anchor: .top)
+                            }
+                        }
+                        .id("cycle")
                     }
                     .padding(.top, 16)
                     if !app.storageOK {
@@ -542,6 +547,7 @@ struct CycleCard: View {
     let rows: [ParshaRow]
     let item: ParshaRow
     let weeklyRows: [ParshaRow]
+    let chooseCycle: (Int) -> Void
 
     var body: some View {
         let books = sefarim(for: app.naming)
@@ -551,6 +557,23 @@ struct CycleCard: View {
         let hebrew = app.naming == .hebrew
 
         VStack(alignment: .leading, spacing: 0) {
+            HStack {
+                Text("Cycle")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(palette.ink)
+                    .accessibilityHidden(true)
+                Spacer()
+                Picker("Cycle", selection: Binding(get: { app.year }, set: { chooseCycle($0) })) {
+                    ForEach([app.thisCycle - 1, app.thisCycle, app.thisCycle + 1], id: \.self) { Text(cycleLabel($0)).tag($0) }
+                }
+                .pickerStyle(.menu)
+                .labelsHidden()
+                .tint(palette.softInk)
+            }
+            .frame(minHeight: 44)
+            .padding(.horizontal, 2)
+            .padding(.bottom, 4)
+
             HStack(spacing: 0) {
                 ForEach(Array(books.enumerated()), id: \.offset) { index, sefer in
                     let sRows = rows.filter { seferOf($0.id) == index }

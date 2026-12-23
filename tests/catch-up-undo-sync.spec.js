@@ -46,9 +46,7 @@ test.describe('catching up', () => {
     await expect(page.locator('.catch-up-parsha')).toHaveCount(11);
     await expect(page.locator('#catch-up-more')).toHaveText('Show fewer');
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
-    await page.locator('#settings').click();
     await page.locator('#cyear').selectOption('5786');
-    await page.locator('#tracker').click();
     await expect(page.locator('.catch-up')).toHaveCount(0);
   });
 });

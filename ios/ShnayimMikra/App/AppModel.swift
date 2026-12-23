@@ -489,8 +489,8 @@ final class AppModel {
 
     func setCycle(_ cycle: Int) {
         year = cycle
-        chosen = nil
-        activeSefer = nil
+        undo = nil
+        select(nil)
     }
 }
 

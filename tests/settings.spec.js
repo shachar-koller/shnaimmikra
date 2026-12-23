@@ -91,9 +91,11 @@ test('a crafted peirush name cannot inject markup through the parsha list', asyn
 });
 
 test('a past cycle is labeled as past, without this week or a current parsha', async ({ page }) => {
-  await page.locator('#settings').click();
+  await page.locator('#cyear').scrollIntoViewIfNeeded();
+  const top = async () => (await page.locator('#cyear').boundingBox()).y;
+  const before = await top();
   await page.locator('#cyear').selectOption('5786');
-  await page.locator('#tracker').click();
+  await expect.poll(async () => Math.abs(await top() - before), 'the picker stays put').toBeLessThan(3);
   const summary = page.locator('.card.shabbos');
   await expect(summary.locator('h2')).toHaveText('Past cycle');
   await expect(summary.locator('.shabbos-count')).toHaveText('5786–87');
@@ -102,13 +104,14 @@ test('a past cycle is labeled as past, without this week or a current parsha', a
   await expect(page.locator('.yearprogress h2')).toHaveText('This cycle');
   await expect(page.locator('.parsharow.current')).toHaveCount(0);
   await expect(page.locator('.browsing')).toContainText('2026');
-  await expect(page.locator('#back-to-week')).toHaveCount(0);
+  await page.locator('#back-to-week').click();
+  await expect(page.locator('#cyear')).toHaveValue('5787');
+  await expect(page.locator('.parsharow.current.selected')).toHaveCount(1);
+  await expect(page.locator('.browsing')).toHaveCount(0);
 });
 
 test('a future cycle says when it begins', async ({ page }) => {
-  await page.locator('#settings').click();
   await page.locator('#cyear').selectOption('5788');
-  await page.locator('#tracker').click();
   const summary = page.locator('.card.shabbos');
   await expect(summary.locator('h2')).toHaveText('Future cycle');
   await expect(summary.locator('.shabbos-date')).toHaveText(/^Begins .* 2027$/);
