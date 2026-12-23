@@ -39,7 +39,7 @@ export async function mockAccount(page, { failDelete = false, delayedWrite = fal
   });
   const token = [Buffer.from(JSON.stringify({ alg: 'HS256', typ: 'JWT' })).toString('base64url'), Buffer.from(JSON.stringify({ exp: 4102444800, sub: userId })).toString('base64url'), Buffer.from('test-signature').toString('base64url')].join('.');
   await page.evaluate(async token => {
-    const { supabase } = await import('/src/auth.js');
+    const supabase = await (await import('/src/auth.js')).getClient();
     const { error } = await supabase.auth.setSession({ access_token: token, refresh_token: 'test-refresh' });
     if (error) throw error;
   }, token);

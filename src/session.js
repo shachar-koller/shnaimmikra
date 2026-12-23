@@ -1,12 +1,15 @@
-import { cloudEnabled, supabase, getSession, onAuthChange, signOut } from './auth.js';
+import { cloudEnabled, getClient, getSession, onAuthChange, savedUser, signInReturning, signOut } from './auth.js';
 import { createRepository, emptyData, storageKey, hasPending } from './storage.js';
 import { createCloudAdapter, createSyncEngine } from './sync.js';
 
 export function createSessionController() {
   const repository = createRepository(localStorage);
   const listeners = new Set();
-  let user = null, data = emptyData(), status = 'local', storageOK = true;
-  let engine = null, chain = Promise.resolve(), initialized = false, ready = !cloudEnabled;
+  // The last account's saved progress shows right away; activate() then confirms who is signed in.
+  let user = signInReturning() ? null : savedUser();
+  let data = emptyData(), status = user ? 'pending' : 'local', storageOK = true;
+  let engine = null, chain = Promise.resolve(), initialized = false, ready = !cloudEnabled || !signInReturning();
+  let reconnecting = false;
   const lock = (name, work) => navigator.locks ? navigator.locks.request(name, work) : Promise.resolve().then(work);
   const snapshot = () => ({ user, data, status, storageOK, ready });
   const emit = (refresh = false, accountChanged = false) => {
@@ -33,7 +36,13 @@ export function createSessionController() {
   }
   async function activate(session) {
     const next = session?.user || null;
-    if (initialized && (next?.id || null) === (user?.id || null)) return;
+    const same = (next?.id || null) === (user?.id || null);
+    if (initialized && same) return;
+    // No session, yet its token is still saved: it could not be renewed, most likely offline.
+    // The account stays open on this device's copy until it can be.
+    if (!next && user && savedUser()?.id === user.id) { status = 'error'; emit(); return; }
+    // The person may already be reading or checking things off, so don't reset what's on screen.
+    const confirmed = same && ready;
     initialized = true;
     await engine?.stop();
     engine = null;
@@ -41,11 +50,11 @@ export function createSessionController() {
     ready = true;
     load();
     status = user ? 'pending' : 'local';
-    emit(true, true);
+    emit(!confirmed, !confirmed);
     if (!user || !cloudEnabled) return;
-    const owner = user.id;
+    const owner = user.id, client = await getClient();
     engine = createSyncEngine({
-      repository, cloud: createCloudAdapter(supabase), userId: owner, lock,
+      repository, cloud: createCloudAdapter(client), userId: owner, lock,
       onState(value) { if (user?.id === owner) { status = value; emit(); } },
       onData(value) {
         if (user?.id !== owner) return;
@@ -59,16 +68,33 @@ export function createSessionController() {
     chain = chain.catch(() => {}).then(() => activate(session));
     return chain;
   }
-  const retry = () => engine?.sync().catch(() => {});
+  /** Starts syncing an account that opened from this device's copy, once its session can be renewed. */
+  async function connect() {
+    if (engine || !user || reconnecting) return;
+    reconnecting = true;
+    try { await enqueueSession(await getSession()); } finally { reconnecting = false; }
+  }
+  const retry = () => (engine ? engine.sync() : connect()).catch(() => {});
   return {
     snapshot,
     subscribe(listener) { listeners.add(listener); return () => listeners.delete(listener); },
     reading(key, patch) { return mutate(owner => repository.reading(owner, key, patch)); },
     settings(patch) { return mutate(owner => repository.settings(owner, patch)); },
-    async refresh() { await chain; if (engine) await engine.sync(); return data; },
+    async refresh() {
+      await chain;
+      if (!engine) await connect();
+      if (engine) await engine.sync();
+      else if (user) throw new Error('Not connected');
+      return data;
+    },
     async clear() {
       await chain;
       if (engine) await engine.clear();
+      else if (user) {
+        // Saved now, and sent to the account as soon as it can be reached.
+        mutate(owner => repository.requestReset(owner));
+        throw new Error('Not connected');
+      }
       else mutate(owner => repository.clear(owner));
     },
     async logout() {
@@ -87,10 +113,10 @@ export function createSessionController() {
     start() {
       if (cloudEnabled) {
         chain = getSession().then(activate).catch(() => { ready = true; status = 'error'; emit(true); });
-        onAuthChange(session => {
+        void onAuthChange(session => {
           // Supabase calls must run outside its auth callback.
           setTimeout(() => enqueueSession(session), 0);
-        });
+        }).catch(() => {});
       }
       window.addEventListener('online', retry);
       document.addEventListener('visibilitychange', () => {

@@ -38,6 +38,22 @@ enum HebrewText {
         return piece
     }
 
+    /// The verses in each paragraph of `classicParagraphs`, without styling any text.
+    static func classicVerses(_ verses: [Verse]) -> [[String]] {
+        var paragraphs: [[String]] = [[]]
+        func append(_ ref: String) {
+            if paragraphs[paragraphs.count - 1].last != ref { paragraphs[paragraphs.count - 1].append(ref) }
+        }
+        for verse in verses {
+            append(verse.ref)
+            guard let torah = verse.torah else { continue }
+            for part in torah {
+                if case .petuchah = part { paragraphs.append([]) } else { append(verse.ref) }
+            }
+        }
+        return paragraphs.filter { !$0.isEmpty }
+    }
+
     /// Classic layout: paragraphs split at each petuchah, with perek and verse markers
     /// and a wide gap for each setumah.
     static func classicParagraphs(_ verses: [Verse], palette: Palette) -> [(verses: [String], text: AttributedString)] {

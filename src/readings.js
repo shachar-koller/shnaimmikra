@@ -7,7 +7,13 @@ export const ALIYAH_FIELDS = READINGS.flatMap(reading =>
   Array.from({ length: ALIYAH_COUNT }, (_, index) => aliyahField(reading, index)));
 export const readingChecks = (progress, reading) => Array.from({ length: ALIYAH_COUNT }, (_, index) =>
   progress?.[aliyahField(reading, index)] === true);
-export const readingCount = (progress, reading) => readingChecks(progress, reading).filter(Boolean).length;
+const READING_FIELDS = Object.fromEntries(READINGS.map(reading => [reading,
+  Array.from({ length: ALIYAH_COUNT }, (_, index) => aliyahField(reading, index))]));
+export const readingCount = (progress, reading) => {
+  let count = 0;
+  if (progress) for (const field of READING_FIELDS[reading]) if (progress[field] === true) count += 1;
+  return count;
+};
 export const readingComplete = (progress, reading) => readingCount(progress, reading) === ALIYAH_COUNT;
 export const aliyahSteps = progress => readingCount(progress, 'mikra1') + readingCount(progress, 'mikra2')
   + Math.max(readingCount(progress, 'onkelos'), readingCount(progress, 'rashi'));

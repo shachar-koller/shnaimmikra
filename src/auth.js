@@ -1,5 +1,3 @@
-import { createClient } from '@supabase/supabase-js';
-
 const SUPABASE_URL = import.meta.env.VITE_SUPABASE_URL;
 const SUPABASE_ANON_KEY = import.meta.env.VITE_SUPABASE_ANON_KEY;
 const GOOGLE_CLIENT_ID = import.meta.env.VITE_GOOGLE_CLIENT_ID;
@@ -7,22 +5,47 @@ const GOOGLE_CLIENT_ID = import.meta.env.VITE_GOOGLE_CLIENT_ID;
 export const cloudEnabled = Boolean(SUPABASE_URL && SUPABASE_ANON_KEY);
 export const googleNativeEnabled = Boolean(cloudEnabled && GOOGLE_CLIENT_ID);
 
+// The client's own default, named here so savedUser can read it.
+const SESSION_KEY = cloudEnabled ? `sb-${new URL(SUPABASE_URL).hostname.split('.')[0]}-auth-token` : '';
+
 // A stalled request can stay open for minutes, and sync and sign-out wait on them.
 const REQUEST_TIMEOUT_MS = 15000;
 const boundedFetch = (input, init = {}) => fetch(input, {
   ...init, signal: init.signal ?? AbortSignal.timeout(REQUEST_TIMEOUT_MS),
 });
 
-export const supabase = cloudEnabled
-  ? createClient(SUPABASE_URL, SUPABASE_ANON_KEY, {
-      global: { fetch: boundedFetch },
-      auth: {
-        persistSession: true,
-        autoRefreshToken: true,
-        detectSessionInUrl: true,
-      },
-    })
-  : null;
+// Loaded after the first paint: saved progress can be shown and changed without it.
+let client = null;
+export function getClient() {
+  client ||= import('@supabase/supabase-js').then(({ createClient }) => createClient(SUPABASE_URL, SUPABASE_ANON_KEY, {
+    global: { fetch: boundedFetch },
+    auth: {
+      persistSession: true,
+      autoRefreshToken: true,
+      detectSessionInUrl: true,
+      storageKey: SESSION_KEY,
+    },
+  })).catch(error => { client = null; throw error; });
+  return client;
+}
+
+/** True while the URL carries the result of a sign-in, which only the client can read. */
+export function signInReturning() {
+  const hash = new URLSearchParams(location.hash.slice(1)), search = new URLSearchParams(location.search);
+  return ['access_token', 'error', 'error_description', 'code'].some(key => hash.has(key) || search.has(key));
+}
+
+/**
+ * The account signed in on this device, read without the network. Its saved progress can be shown
+ * at once. Whether the session is still valid is for getSession to say.
+ */
+export function savedUser() {
+  if (!cloudEnabled) return null;
+  try {
+    const session = JSON.parse(localStorage.getItem(SESSION_KEY));
+    return session?.refresh_token && session.user?.id ? session.user : null;
+  } catch { return null; }
+}
 
 function randomNonce() {
   const bytes = new Uint8Array(16);
@@ -36,6 +59,13 @@ async function sha256(str) {
 }
 
 function waitForGoogleIdentity(timeoutMs = 4000) {
+  if (!document.querySelector('#google-identity')) {
+    const script = document.createElement('script');
+    script.id = 'google-identity';
+    script.src = 'https://accounts.google.com/gsi/client';
+    script.async = true;
+    document.head.append(script);
+  }
   if (typeof window !== 'undefined' && window.google?.accounts?.id) {
     return Promise.resolve(window.google.accounts.id);
   }
@@ -65,7 +95,7 @@ export function renderGoogleButton(el) {
         nonce: hashedNonce,
         use_fedcm_for_prompt: true,
         callback: async res => {
-          const { data, error } = await supabase.auth.signInWithIdToken({ provider: 'google', token: res.credential, nonce });
+          const { data, error } = await (await getClient()).auth.signInWithIdToken({ provider: 'google', token: res.credential, nonce });
           if (error) reject(error);
           else resolve(data.session);
         },
@@ -84,21 +114,18 @@ export function renderGoogleButton(el) {
 }
 
 export async function getSession() {
-  if (!supabase) return null;
-  const { data } = await supabase.auth.getSession();
+  const { data } = await (await getClient()).auth.getSession();
   return data.session;
 }
 
-export function onAuthChange(cb) {
-  if (!supabase) return { unsubscribe: () => {} };
-  const { data } = supabase.auth.onAuthStateChange((_event, session) => cb(session));
-  return data.subscription;
+export async function onAuthChange(cb) {
+  (await getClient()).auth.onAuthStateChange((_event, session) => cb(session));
 }
 
 export async function signInWithGoogle() {
-  if (!supabase) throw new Error('Cloud sync not configured (missing Supabase env keys)');
+  if (!cloudEnabled) throw new Error('Cloud sync not configured (missing Supabase env keys)');
   const redirectTo = typeof window !== 'undefined' ? window.location.origin : undefined;
-  const { data, error } = await supabase.auth.signInWithOAuth({
+  const { data, error } = await (await getClient()).auth.signInWithOAuth({
     provider: 'google',
     options: { redirectTo },
   });
@@ -107,7 +134,8 @@ export async function signInWithGoogle() {
 }
 
 export async function signOut() {
-  if (!supabase) return;
+  if (!cloudEnabled) return;
+  const supabase = await getClient();
   const { error } = await supabase.auth.signOut({ scope: 'local' });
   if (!error) return;
   // Supabase clears this device's session even if the server can't be reached,

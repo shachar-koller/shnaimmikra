@@ -286,7 +286,7 @@ test.describe('keeping the place', () => {
   test('a reader font that arrives late does not lose the place', async ({ page }) => {
     let releaseFont;
     const held = new Promise(resolve => { releaseFont = resolve; });
-    await page.route('**/fonts/*.woff2', async route => { await held; await route.fallback(); });
+    await page.route('**/fonts/noto-serif-hebrew-*.woff2', async route => { await held; await route.fallback(); });
     await page.evaluate(([key]) => localStorage.setItem(key, JSON.stringify({ aliyah: 1, ref: '2:1', part: 'targum', end: false })), [positionKey('Noach')]);
     await page.reload();
     await page.locator('#chumash').click();
