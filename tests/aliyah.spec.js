@@ -186,6 +186,7 @@ test('partial aliyos survive JSON restore and exports describe the actual checks
 });
 
 test('all themes and long custom commentary names fit at 320px with either checkbox layout', async ({ page }) => {
+  test.setTimeout(90000); // Opens the picker for each of the 20 themes.
   await page.setViewportSize({ width: 320, height: 900 });
   await page.emulateMedia({ reducedMotion: 'reduce' });
   await page.locator('#settings').click();

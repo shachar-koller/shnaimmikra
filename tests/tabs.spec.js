@@ -168,6 +168,7 @@ test('the bar is hidden on the welcome screen', async ({ page }) => {
 });
 
 test('the last tracker row can scroll clear of the bar, with glass in every theme', async ({ page }) => {
+  test.setTimeout(90000); // Opens the picker for each of the 20 themes.
   await page.setViewportSize({ width: 320, height: 568 });
   for (const theme of ['grayscale', 'dark-grayscale', 'forest', 'forest-dark', 'parchment', 'midnight', 'tekhelet', 'kinneret', 'jerusalem-stone', 'olive-press', 'pomegranate', 'havdalah', 'etrog', 'negev', 'argaman', 'lailah', 'shkiah', 'kiddush', 'hadas', 'bareket']) {
     await page.locator('#settings').click();
