@@ -100,8 +100,8 @@ struct ChumashView: View {
         case .classic:
             if position.end { target = "end" }
             else {
-                let paragraphs = HebrewText.classicParagraphs(verses, palette: palette)
-                target = paragraphs.firstIndex { $0.verses.contains(position.ref ?? "") }.map { "p\($0)" } ?? "p0"
+                let paragraphs = HebrewText.classicVerses(verses)
+                target = paragraphs.firstIndex { $0.contains(position.ref ?? "") }.map { "p\($0)" } ?? "p0"
             }
         }
         var transaction = Transaction()
@@ -120,9 +120,9 @@ struct ChumashView: View {
             guard pieces.count == 2, let part = PasukPart(rawValue: pieces[1]) else { return }
             reader.track(ref: pieces[0], part: part, end: false)
         } else if id.hasPrefix("p"), let index = Int(id.dropFirst()) {
-            let paragraphs = HebrewText.classicParagraphs(verses, palette: palette)
+            let paragraphs = HebrewText.classicVerses(verses)
             guard paragraphs.indices.contains(index) else { return }
-            let shown = paragraphs[index].verses
+            let shown = paragraphs[index]
             // Within a paragraph, keep the exact pasuk they were on.
             if let ref = reader.position.ref, shown.contains(ref), !reader.position.end { return }
             reader.track(ref: shown[0], part: .first, end: false)

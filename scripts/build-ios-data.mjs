@@ -2,17 +2,12 @@
 // the parsha calendar (from Hebcal), Hebrew parsha names, and the theme palettes in style.css.
 // Run with `npm run build:ios-data` after changing any of those.
 import { readFileSync, writeFileSync } from 'node:fs';
-import { HDate, Locale, months } from '@hebcal/core';
-import { schedule } from '../src/model.js';
+import { FIRST_YEAR, LAST_YEAR, cycleStart, dayNumber, hebcalSchedule as schedule, hebrewNames } from './hebcal-calendar.mjs';
 import { themes } from '../src/storage.js';
 import { DARK_THEMES } from '../src/preferences.js';
 
 const root = new URL('../', import.meta.url);
 const core = new URL('ios/ShnayimCore/Sources/ShnayimCore/', root);
-const FIRST_YEAR = 5760, LAST_YEAR = 5900;
-
-// Local calendar days since 1970-01-01. Hebcal's greg() is local midnight.
-const dayNumber = date => Math.round(Date.UTC(date.getFullYear(), date.getMonth(), date.getDate()) / 86400000);
 
 const ids = schedule(5787).map(row => row.id);
 const calendar = { format: 1, firstYear: FIRST_YEAR, ids, diaspora: [], israel: [] };
@@ -20,7 +15,7 @@ for (const israel of [false, true]) {
   for (let year = FIRST_YEAR; year <= LAST_YEAR; year++) {
     const rows = schedule(year, israel);
     // A cycle starts the day after Simchas Torah. Its last row is Vezos Habrachah on Simchas Torah.
-    const start = dayNumber(new HDate(israel ? 23 : 24, months.TISHREI, year).greg());
+    const start = cycleStart(year, israel);
     const order = rows.map(row => ids.indexOf(row.id));
     if (order.some(index => index < 0)) throw new Error(`Unknown parsha in ${year}`);
     calendar[israel ? 'israel' : 'diaspora'].push([start, ...rows.flatMap((row, i) => [order[i], dayNumber(row.date) - start])]);
@@ -29,8 +24,7 @@ for (const israel of [false, true]) {
 writeFileSync(new URL('Resources/calendar.json', core), JSON.stringify(calendar) + '\n');
 
 // Hebrew names of every single parsha, the way names.js renders them.
-const names = [...new Set(ids.flatMap(id => [id, ...id.split('-')]))].sort();
-const hebrew = Object.fromEntries(names.map(name => [name, Locale.gettext(name, 'he-x-NoNikud').replaceAll('־', ' ')]));
+const hebrew = hebrewNames(ids);
 
 // Theme palettes. A theme that omits a variable inherits the grayscale one, as in the CSS cascade.
 const css = readFileSync(new URL('src/style.css', root), 'utf8');
@@ -74,4 +68,4 @@ public let themes: [Theme] = [
 ${palette.join(',\n')},
 ]
 `);
-console.log(`Wrote ${ids.length} parshiyos for ${LAST_YEAR - FIRST_YEAR + 1} cycles, ${names.length} Hebrew names, ${themes.length} themes.`);
+console.log(`Wrote ${ids.length} parshiyos for ${LAST_YEAR - FIRST_YEAR + 1} cycles, ${Object.keys(hebrew).length} Hebrew names, ${themes.length} themes.`);
