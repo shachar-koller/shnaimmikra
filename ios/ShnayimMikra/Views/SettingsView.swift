@@ -72,10 +72,6 @@ struct SettingsView: View {
                     Picker("Parsha names", selection: binding(prefs.naming) { app.saveSettings(["naming": .string($0.rawValue)]) }) {
                         ForEach(Naming.allCases, id: \.self) { Text($0.label).tag($0) }
                     }
-                    let base = app.thisCycle
-                    Picker("Cycle", selection: binding(app.year) { app.setCycle($0) }) {
-                        ForEach([base - 1, base, base + 1], id: \.self) { Text(cycleLabel($0)).tag($0) }
-                    }
                 }
 
                 Section {

@@ -1120,6 +1120,9 @@ main { min-width: 0; }
 
 /* Sefer browser */
 .cycle { margin-top: 12px; padding: 12px 14px 8px; }
+.cycle-picker { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin: -6px 2px 6px; font-size: 0.875rem; font-weight: 650; }
+.cycle-picker select { min-height: 44px; padding: 8px 0 8px 8px; border: 0; background: transparent; color: var(--soft-ink); font-family: inherit; font-size: 1rem; text-align: right; cursor: pointer; }
+.cycle-picker option { background: var(--card); color: var(--ink); }
 .sefertabs { position: relative; display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); padding: 3px; border-radius: 11px; background: var(--tilebg); }
 .tabpill { position: absolute; inset: 3px auto 3px 3px; width: calc((100% - 6px) / 5); border-radius: 8px; background: var(--green); transform: translateX(calc(var(--active) * 100%)); transition: transform var(--med) var(--ease-out); }
 .sefertab {

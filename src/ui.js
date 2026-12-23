@@ -417,7 +417,7 @@ function render({ checksOnly = false } = {}) {
         <h1${data.naming === 'hebrew' ? ' lang="he" dir="rtl"' : ''}>${heroName(item.names)}</h1>
         ${data.naming === 'hebrew' ? '' : `<span class="he" lang="he" dir="rtl">${hebrewName(item.names)}</span>`}
       </header>
-      ${offWeek || !inThisCycle ? `<p class="browsing" data-key="browsing"><span>Shabbos of ${formatGregorianDate(localShabbosDate(item.date), !inThisCycle)}</span>${inThisCycle ? '<button type="button" id="back-to-week" class="text-action">Back to this week</button>' : ''}</p>` : ''}
+      ${offWeek || !inThisCycle ? `<p class="browsing" data-key="browsing"><span>Shabbos of ${formatGregorianDate(localShabbosDate(item.date), !inThisCycle)}</span><button type="button" id="back-to-week" class="text-action">Back to this week</button></p>` : ''}
 
       <div class="cards">
         <section class="card${celebrating ? ' celebrate' : ''}" id="reading" aria-label="Shnayim Mikra for ${titleName(item.names)}">
@@ -444,6 +444,9 @@ function render({ checksOnly = false } = {}) {
       ${catchUpMarkup}
 
       <section class="card cycle" aria-label="The yearly cycle">
+        <label class="cycle-picker">Cycle
+          <select id="cyear">${[thisCycle - 1, thisCycle, thisCycle + 1].map(y => `<option value="${y}">${cycleLabel(y)}</option>`).join('')}</select>
+        </label>
         <nav class="sefertabs" aria-label="Torah Books" style="--active:${viewSefer}">
           <span class="tabpill" aria-hidden="true"></span>
           ${SEFARIM.map(seferTab).join('')}
@@ -582,10 +585,25 @@ function wire(rows, item) {
     if (direction) slideIn([document.querySelector('.titlerow'), document.querySelector('#reading')], direction);
     announce(`${titleName(rows.find(r => r.id === chosen).names)} selected`);
   });
+  const cycle = document.querySelector('#cyear');
+  // Set directly: a re-render can't update a select the user has already changed.
+  cycle.value = String(year);
+  cycle.onchange = () => {
+    const top = cycle.getBoundingClientRect().top;
+    year = Number(cycle.value);
+    chosen = null; activeSefer = null; completedFeedback = null;
+    dismissUndo();
+    render();
+    // The cards above change height with the cycle. Keep the picker under their finger.
+    window.scrollBy({ top: cycle.getBoundingClientRect().top - top, behavior: 'instant' });
+    announce(`Showing ${cycleLabel(year)}`);
+  };
   const backToWeek = document.querySelector('#back-to-week');
   if (backToWeek) backToWeek.onclick = () => {
-    const week = currentParsha(rows);
-    const direction = Math.sign(order(week.id) - order(item.id));
+    const from = year;
+    year = cycleYear(new Date(), data.israel);
+    const week = currentParsha(all());
+    const direction = Math.sign(year - from) || Math.sign(order(week.id) - order(item.id));
     chosen = null; activeSefer = null; completedFeedback = null;
     render();
     document.querySelector('.parsharow.selected')?.focus({ preventScroll: true });
@@ -838,7 +856,6 @@ function themeDialog() {
 }
 
 function settingsPanel() {
-  const baseYear = cycleYear(new Date(), data.israel);
   const prefs = preferences(data);
   const themeChoices = ids => themes.filter(theme => ids.includes(theme.id)).map(theme => `<option value="${theme.id}">${theme.label}</option>`).join('');
   return `<header class="titlerow"><h1>Settings</h1></header>
@@ -873,9 +890,6 @@ function settingsPanel() {
     </label>
     <label class="setting-row">Parsha names
       <select id="parsha-naming"><option value="ashkenazi">Ashkenazi</option><option value="sephardi">Sephardi</option><option value="hebrew">Hebrew</option></select>
-    </label>
-    <label class="setting-row">Cycle
-      <select id="cyear">${[baseYear - 1, baseYear, baseYear + 1].map(y => `<option value="${y}">${cycleLabel(y)}</option>`).join('')}</select>
     </label>
     </div>
     </section>
@@ -967,7 +981,6 @@ function wireSettings() {
   if (chooseTheme) chooseTheme.onclick = themeDialog;
   const updateReadingSettings = () => {
     data.israel = document.querySelector('#location').value === 'true';
-    year = Number(document.querySelector('#cyear').value);
     chosen = null; activeSefer = null;
     save();
   };
@@ -978,12 +991,10 @@ function wireSettings() {
     save();
     document.querySelector('#settings-status').textContent = storageOK ? '' : 'Default changed, but browser storage could not save it.';
   };
-  const location = document.querySelector('#location'), cycle = document.querySelector('#cyear');
+  const location = document.querySelector('#location');
   // Set directly: a re-render can't update a select the user has already changed.
   location.value = String(data.israel);
-  cycle.value = String(year);
   location.onchange = updateReadingSettings;
-  cycle.onchange = updateReadingSettings;
   document.querySelector('#export-progress').onclick = () => exportProgress();
   document.querySelector('#backup-progress').onclick = () => exportProgress(true);
   document.querySelector('#restore-progress').onclick = () => document.querySelector('#backup-file').click();
