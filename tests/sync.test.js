@@ -115,6 +115,20 @@ test('leaving sends a place saved after the running sync uploaded, and never one
   } finally { await engine.stop(); }
 });
 
+test('leaving does not try again after the running sync fails', async () => {
+  const storage = memoryStorage(), places = createReaderStore(() => storage);
+  let pulls = 0;
+  const cloud = { async pull() { pulls += 1; throw new Error('offline'); }, async writePlaces() {} };
+  const engine = createSyncEngine({ repository: createRepository(storage), cloud, userId: 'alice', places });
+  try {
+    const first = engine.sync();
+    places.savePosition('alice', 5787, 'Noach', at(3, '8:1'));
+    await Promise.all([assert.rejects(first), assert.rejects(engine.flush())]);
+    assert.equal(pulls, 1);
+    assert.equal(places.unsentPlaces('alice').length, 1);
+  } finally { await engine.stop(); }
+});
+
 test('places upload with their age, so the device\'s clock does not matter', async () => {
   let rows;
   const cloud = createCloudAdapter({ from: () => ({ async upsert(sent) { rows = sent; return {}; } }) });

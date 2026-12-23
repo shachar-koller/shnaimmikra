@@ -158,9 +158,12 @@ export function createSyncEngine({
   }
   return {
     sync,
-    /** Sends everything waiting, including what a sync already running was too early for. */
+    /**
+     * Sends everything waiting, including what a sync already running was too early for.
+     * If that one fails so does this: someone leaving shouldn't wait for a second timeout.
+     */
     async flush() {
-      while (active) await active.catch(() => {});
+      while (active) await active;
       if (!stopped && (unsentPlaces().length || hasPending(repository.read(userId)))) await sync();
     },
     changed() { onState('pending'); schedule(); },

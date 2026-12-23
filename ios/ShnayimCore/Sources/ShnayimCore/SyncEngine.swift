@@ -138,8 +138,9 @@ public final class SyncEngine {
     }
 
     /// Sends everything waiting, including what a sync already running was too early for.
+    /// If that one fails so does this: someone leaving shouldn't wait for a second timeout.
     public func flush() async throws {
-        while let active { _ = try? await active.value }
+        while let active { try await active.value }
         if stopped { return }
         if try hasUnsentPlaces || repository.read(userId).hasPending { try await sync() }
     }
