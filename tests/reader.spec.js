@@ -1,11 +1,16 @@
 import { test, expect } from '@playwright/test';
 import { mockAccount } from './account-helper.js';
+import { chooseTheme } from './fixtures.js';
 import { mockText, parshaFixture, positionKey, targumWord, torahWord, touchStroke } from './reader-fixtures.js';
 
 const GUEST_KEY = 'shnaim-mikra-v1';
 const progressOf = (page, id = 'Noach', year = 5787) => page.evaluate(([key, entry]) =>
   JSON.parse(localStorage.getItem(key) || '{}').progress?.[entry] ?? {}, [GUEST_KEY, `${year}:${id}`]);
-const savedPosition = (page, id = 'Noach') => page.evaluate(key => JSON.parse(localStorage.getItem(key)), positionKey(id));
+// Without when it was saved, which only syncing uses.
+const savedPosition = (page, id = 'Noach') => page.evaluate(key => {
+  const { at, ...position } = JSON.parse(localStorage.getItem(key)) ?? {};
+  return 'aliyah' in position ? position : null;
+}, positionKey(id));
 const location = page => page.locator('#reader-location');
 const mode = (page, name) => page.locator(`#reader-mode-${name}`).click();
 const scrollToVerse = async (page, ref, part = 'first') => {
@@ -348,11 +353,13 @@ test.describe('keeping the place', () => {
     await page.evaluate(() => { window.card = document.querySelector('#reader-card'); });
     await page.locator('#reader-next').focus();
     await page.waitForTimeout(300);
+    // Another device changes progress; the next sync brings it here.
+    account.addRow({ year: 5787, parsha_id: 'Noach', mikra1_7: true });
     await page.evaluate(() => {
-      // Another device changes progress; the next sync brings it here.
       document.dispatchEvent(new Event('visibilitychange'));
     });
     await expect.poll(() => account.requests.filter(request => request.url.includes('/progress')).length).toBeGreaterThan(1);
+    await expect(page.locator('#reader-aliyah-6')).toHaveClass(/partial/);
     await page.waitForTimeout(200);
     await expect(page.locator('.pasuk-ref')).toHaveText('Bereishis 1:2');
     await expect(page.locator('#reader-next')).toBeFocused();
@@ -720,19 +727,15 @@ test.describe('completion', () => {
     await expect(second).toHaveText('Mark Mikra II');
     await first.dblclick();
     await expect(first).toHaveText('Mikra I marked');
-    await expect(first).toHaveAttribute('aria-disabled', 'true');
     await expect(first).toBeFocused();
     await expect(second).toHaveText('Mark Mikra II');
     expect(await progressOf(page)).toEqual({ rashi_1: true, mikra1_1: true });
     await second.click();
     expect(await progressOf(page)).toEqual({ rashi_1: true, mikra1_1: true, mikra2_1: true });
-    await first.click({ force: true });
-    expect(await progressOf(page), 'unchecking stays in the tracker').toEqual({ rashi_1: true, mikra1_1: true, mikra2_1: true });
-    await page.locator('#tracker').click();
-    await page.locator('#expand-mikra1').click();
-    await page.locator('#aliyah-mikra1-0').click();
-    await page.locator('#chumash').click();
+    await first.click();
+    expect(await progressOf(page), 'a later tap unchecks').toEqual({ rashi_1: true, mikra2_1: true });
     await expect(first).toHaveText('Mark Mikra I');
+    await expect(first).toBeFocused();
   });
 
   test('completing a later aliyah leaves earlier ones unmarked', async ({ page }) => {
@@ -839,7 +842,7 @@ test.describe('layout and access', () => {
     await page.setViewportSize({ width: 320, height: 568 });
     for (const theme of ['grayscale', 'dark-grayscale', 'forest', 'forest-dark', 'parchment', 'midnight', 'tekhelet', 'kinneret', 'jerusalem-stone', 'olive-press', 'pomegranate', 'havdalah', 'etrog', 'negev', 'argaman', 'lailah', 'shkiah', 'kiddush', 'hadas', 'bareket']) {
       await page.locator('#settings').click();
-      await page.locator(`[data-theme-choice="${theme}"]`).click();
+      await chooseTheme(page, theme);
       await page.locator('#chumash').click();
       for (const name of ['flow', 'cards', 'classic']) {
         await mode(page, name);
@@ -911,7 +914,7 @@ test.describe('layout and access', () => {
       await page.keyboard.press('Tab');
       order.push(await page.evaluate(() => document.activeElement.id));
     }
-    expect(order).toEqual([0, 1, 2, 3, 4, 5, 6].map(index => `reader-aliyah-${index}`).concat('reader-mode-cards', 'reader-mode-flow', 'reader-mode-classic', 'reader-complete'));
+    expect(order).toEqual([0, 1, 2, 3, 4, 5, 6].map(index => `reader-aliyah-${index}`).concat('reader-mode-cards', 'reader-mode-flow', 'reader-mode-classic', 'reader-check-mikra1'));
   });
 
   test('arrow keys turn cards in the direction of the buttons, but not from a menu or in flow', async ({ page }) => {

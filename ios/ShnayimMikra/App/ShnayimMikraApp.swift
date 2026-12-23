@@ -51,9 +51,19 @@ struct RootView: View {
                 .safeAreaInset(edge: .bottom, spacing: 0) {
                     Color.clear.frame(height: NativeTabBar.contentClearance).allowsHitTesting(false)
                 }
+                .overlay(alignment: .bottom) {
+                    if let undo = app.undo {
+                        UndoToast(message: undo.message) { withAnimation(.snappy) { app.applyUndo() } }
+                            // Clear of the tab bar, and of the pasuk buttons above it in Cards.
+                            .padding(.bottom, NativeTabBar.contentClearance + (app.tab == .chumash && app.reader.mode == .cards ? 70 : 8))
+                            .transition(.move(edge: .bottom).combined(with: .opacity))
+                            .id(undo.id)
+                    }
+                }
+                .animation(.snappy, value: app.undo?.id)
                 // Reaches the bottom of the screen, because UIKit floats the pill above the home indicator.
                 .overlay {
-                    NativeTabBar(selected: app.tab, palette: palette, onSelect: select)
+                    NativeTabBar(selected: app.tab, palette: palette, alert: app.syncProblem, onSelect: select)
                         .frame(maxWidth: NativeTabBar.maxWidth)
                         .frame(height: NativeTabBar.height)
                         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
@@ -79,8 +89,10 @@ struct RootView: View {
                 app.systemDark = deviceIsDark()
                 app.refreshCalendar()
                 app.retry()
+                app.planReminders()
             } else if phase == .background {
                 app.reader.flush()
+                app.finishBeforeSleep()
             }
         }
         // Also reconcile two devices left open without anything else happening.

@@ -5,6 +5,8 @@ import {
   schedule,
   localShabbosDate,
   currentParsha,
+  catchUpRows,
+  upcomingParshiyos,
   shabbosCountdown,
   formatGregorianDate,
 } from './model.js';
@@ -27,7 +29,7 @@ const escapeHtml = value => value.replace(/[&<>"']/g, char => ({
 }[char]));
 
 export function mountApp(session) {
-let { data, user, storageOK, ready } = session.snapshot();
+let { data, user, storageOK, ready, syncProblem } = session.snapshot();
 const guestChoiceKey = 'shnaim-mikra-guest-choice';
 let guestChosen = false;
 try { guestChosen = localStorage.getItem(guestChoiceKey) === 'true'; } catch { /* Guest access still works without storage. */ }
@@ -65,6 +67,7 @@ const expandedReadings = new Map();
 const commentaryPicks = new Map();
 let completedFeedback = null, bulkReading = null;
 let tab = 'tracker', trackerScroll = 0;
+let catchUpOpen = false; // Whether every parsha to catch up on is listed, not just the first few.
 const viewKey = id => `${user?.id || 'guest'}:${year}:${id}`;
 const cycleLabel = cycle => `${cycle}–${String(cycle + 1).slice(2)}`;
 const titleName = names => formatTitle(names, data.naming);
@@ -78,6 +81,9 @@ const reader = createReader({
   tab: () => tab,
   progress: id => state(id),
   save: (id, patch) => setProgress(id, patch),
+  offerUndo: (...args) => offerUndo(...args),
+  places: session.places,
+  placeSaved: () => session.placeSaved(),
   commentaryOf: id => commentaryOf(id),
   select(id) { chosen = id; activeSefer = seferOf(id); completedFeedback = null; },
   render: () => render(),
@@ -144,6 +150,49 @@ function setProgress(id, patch) {
   catch { announce('Progress could not be saved. Check browser storage.'); return false; }
 }
 
+// A tap can fill or clear several aliyos at once, so for a while it can be taken back exactly.
+const UNDO_MS = 8000;
+let undo = null, undoTimer = null;
+function offerUndo(id, before, patch, message, focusSelector) {
+  const restore = Object.fromEntries(Object.entries(patch)
+    .filter(([field, value]) => value !== (before[field] === true)).map(([field, value]) => [field, !value]));
+  clearTimeout(undoTimer);
+  undo = Object.keys(restore).length ? { year, id, restore, message, focusSelector } : null;
+  if (undo) undoTimer = setTimeout(expireUndo, UNDO_MS);
+}
+function dismissUndo() {
+  clearTimeout(undoTimer);
+  undo = null;
+  document.querySelector('#undo-toast')?.remove();
+}
+function expireUndo() {
+  // Don't take the button away from someone reaching for it.
+  if (document.querySelector('#undo-toast')?.matches(':hover, :focus-within')) undoTimer = setTimeout(expireUndo, 2000);
+  else dismissUndo();
+}
+function applyUndo() {
+  const { year: cycle, id, restore, focusSelector } = undo;
+  dismissUndo();
+  let saved = true;
+  try { data = session.reading(`${cycle}:${id}`, restore); } catch { saved = false; }
+  completedFeedback = null;
+  render();
+  document.querySelector(focusSelector)?.focus({ preventScroll: true });
+  announce(saved ? 'Undone.' : 'Progress could not be saved. Check browser storage.');
+}
+const undoToast = () => undo ? `<div class="undo-toast" id="undo-toast"><span>${escapeHtml(undo.message)}</span><button type="button" id="undo-action">Undo</button></div>` : '';
+
+// This week's and next week's text, so the Chumash tab opens without a connection.
+let prefetched = null;
+function prefetchText() {
+  const key = `${new Date().toDateString()}:${data.israel}`;
+  if (!ready || (!user && !guestChosen) || prefetched === key || navigator.connection?.saveData || navigator.onLine === false) return;
+  prefetched = key;
+  // Another try comes with the next return to the app or connection.
+  reader.prefetch(upcomingParshiyos(new Date(), data.israel)).catch(() => { prefetched = null; });
+}
+const prefetchWhenIdle = () => (window.requestIdleCallback || (work => setTimeout(work, 1500)))(prefetchText, { timeout: 5000 });
+
 function announce(msg) {
   const el = document.querySelector('#announcement');
   if (el) el.textContent = msg;
@@ -196,6 +245,20 @@ function parshaMeter(progress, commentary) {
     `<span><i style="width:${Math.round((readingCount(progress, reading) / 7) * 100)}%"></i></span>`).join('')}</div>`;
 }
 
+const CATCH_UP_SHOWN = 3;
+function catchUpCard(rows, item) {
+  const shown = catchUpOpen ? rows : rows.slice(0, CATCH_UP_SHOWN);
+  const hidden = rows.length - CATCH_UP_SHOWN;
+  return `<section class="card catch-up" data-key="catch-up" aria-label="Catch up">
+    <h2>${rows.length} to catch up</h2>
+    <ul>${shown.map(row => {
+      const p = state(row.id), count = steps(p);
+      const status = count ? `${count}/3` : aliyahSteps(p) ? 'Started' : '';
+      return `<li><button type="button" class="catch-up-parsha" id="catch-up-${row.id.replace(/[^a-z]+/gi, '-')}" data-catch-up="${escapeHtml(row.id)}" aria-pressed="${row.id === item.id}"><span${data.naming === 'hebrew' ? ' lang="he" dir="rtl"' : ''}>${titleName(row.names)}</span>${status ? `<small>${status}</small>` : ''}</button></li>`;
+    }).join('')}${hidden > 0 ? `<li><button type="button" class="text-action" id="catch-up-more" aria-expanded="${catchUpOpen}">${catchUpOpen ? 'Show fewer' : `${hidden} more`}</button></li>` : ''}</ul>
+  </section>`;
+}
+
 function render() {
   document.documentElement.dataset.screen = !ready ? 'loading' : !user && !guestChosen ? 'welcome' : 'tracker';
   applyTheme();
@@ -229,6 +292,7 @@ function render() {
   const expanded = expandedReadings.get(key);
   const offWeek = !weeklyRows.some(row => row.id === item.id);
   const celebrating = completedFeedback === key && complete(p);
+  const catchUp = inThisCycle ? catchUpRows(rows, state, weekly) : [];
   const done = rows.filter(r => complete(state(r.id))).length;
   const weeklySteps = weeklyRows.reduce((sum, r) => sum + steps(state(r.id)), 0);
   const itemSefer = seferOf(item.id);
@@ -293,6 +357,8 @@ function render() {
           </section>
         </div>
       </div>
+
+      ${catchUp.length ? catchUpCard(catchUp, item) : ''}
 
       <section class="card cycle" aria-label="The yearly cycle">
         <nav class="sefertabs" aria-label="Torah Books" style="--active:${viewSefer}">
@@ -359,6 +425,7 @@ function shell(skipTarget, skipLabel, content) {
     <header class="topbar"><span class="brand">Shnayim Mikra</span></header>
     ${content}
   </div>
+  ${undoToast()}
   ${tabBar()}
   <div id="dialog-root"></div>
   <div class="sr-only" aria-live="polite" id="announcement"></div>`;
@@ -373,14 +440,18 @@ function tabBar() {
     <span class="glass-edge" aria-hidden="true"></span>
     ${TABS.map(({ id, label, icon }) => {
       const signedIn = id === 'account' && user;
-      const name = ` aria-label="${escapeHtml(signedIn ? `Account, ${user.email || 'signed in'}` : label)}"`;
+      const name = ` aria-label="${escapeHtml(id === 'account' ? accountTabName() : label)}"${id === 'account' && syncProblem ? ' data-alert' : ''}`;
       const glyph = signedIn ? `<span class="tab-avatar" aria-hidden="true">${escapeHtml(avatarInitial())}</span>` : icon;
       return `<button type="button" class="tab" id="${id}" data-tab="${id}"${name}${id === tab ? ' aria-current="page"' : ''}>${glyph}</button>`;
     }).join('')}
   </nav>`;
 }
 
+const accountTabName = () => `Account${user ? `, ${user.email || 'signed in'}` : ''}${syncProblem ? `, ${user && storageOK ? 'not synced' : 'changes not saved'}` : ''}`;
+
 function wireTabs() {
+  const undoAction = document.querySelector('#undo-action');
+  if (undoAction) undoAction.onclick = applyUndo;
   document.querySelectorAll('[data-tab]').forEach(button => button.onclick = () => setTab(button.dataset.tab));
   const bar = document.querySelector('.tabbar');
   bar.onpointermove = bar.onpointerdown = event => followPointer(bar, event);
@@ -400,6 +471,7 @@ function setTab(next) {
   if (tab === 'tracker') trackerScroll = window.scrollY;
   if (tab === 'chumash') reader.left();
   document.querySelector('#settings-status')?.replaceChildren();
+  dismissUndo();
   tab = next;
   render();
   document.getElementById(next).focus({ preventScroll: true });
@@ -464,8 +536,27 @@ function wire(rows, item) {
     announce(`Back to ${titleName(week.names)}`);
   };
 
+  document.querySelectorAll('[data-catch-up]').forEach(button => button.onclick = () => {
+    chosen = button.dataset.catchUp;
+    activeSefer = seferOf(chosen);
+    completedFeedback = null;
+    render();
+    // The checklist to finish is at the top of the page.
+    window.scrollTo({ top: 0, behavior: reducedMotion() ? 'instant' : 'smooth' });
+    document.querySelector('.expand-reading')?.focus({ preventScroll: true });
+    slideIn([document.querySelector('.titlerow'), document.querySelector('#reading')], -1);
+    announce(`${titleName(rows.find(r => r.id === chosen).names)} selected`);
+  });
+  const catchUpMore = document.querySelector('#catch-up-more');
+  if (catchUpMore) catchUpMore.onclick = () => {
+    catchUpOpen = !catchUpOpen;
+    render();
+    document.querySelector('#catch-up-more')?.focus({ preventScroll: true });
+  };
+
   function updateReading(reading, patch, focusId, bulk = false) {
-    const before = readingChecks(state(item.id), reading);
+    const previous = state(item.id);
+    const before = readingChecks(previous, reading);
     const wasComplete = complete(state(item.id));
     if (!setProgress(item.id, patch)) {
       render();
@@ -474,6 +565,8 @@ function wire(rows, item) {
       return;
     }
     if (COMMENTARIES.includes(reading)) pickCommentary(item.id, reading);
+    if (bulk) offerUndo(item.id, previous, patch, `${readingLabel(reading)} ${readingComplete(state(item.id), reading) ? 'marked' : 'cleared'}`, `#${focusId}`);
+    else dismissUndo();
     completedFeedback = !wasComplete && complete(state(item.id)) ? viewKey(item.id) : null;
     bulkReading = bulk ? reading : null;
     render();
@@ -608,6 +701,7 @@ function renderWelcome() {
     chooseGuest(true);
     signInError = false;
     render();
+    prefetchWhenIdle();
     document.querySelector('#tracker')?.focus({ preventScroll: true });
   };
 }
@@ -661,11 +755,35 @@ function modal(html, label = 'Dialog') {
   if (first) first.focus({ preventScroll: true });
 }
 
+// SVG rather than a CSS gradient: hard gradient stops are not antialiased, so the diagonal looks jagged.
+const themeSwatch = theme => `<svg class="theme-swatch swatch-${theme.id}" viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="9.5"/><path d="M16.72 3.28A9.5 9.5 0 0 1 3.28 16.72Z"/><circle class="swatch-ring" cx="10" cy="10" r="9.5"/></svg>`;
+const currentTheme = () => {
+  const theme = themes.find(({ id }) => id === data.theme);
+  return `${themeSwatch(theme)}<span>${theme.label}</span>`;
+};
+
+// Themes apply as they're tapped, so the page behind the dialog is the preview.
+function themeDialog() {
+  modal(`<h2>Theme</h2>
+    <div class="theme-options" role="group" aria-label="Theme">
+      ${themes.map(theme => `<button type="button" class="theme-option" data-theme-choice="${theme.id}" aria-pressed="${data.theme === theme.id}">${themeSwatch(theme)}${theme.label}</button>`).join('')}
+    </div>
+    <button type="button" class="primary" id="theme-done">Done</button>`, 'Theme');
+  document.querySelector('.dialog').classList.add('theme-dialog');
+  document.querySelector('[data-theme-choice][aria-pressed="true"]')?.focus();
+  document.querySelector('#theme-done').onclick = () => closeModal();
+  document.querySelectorAll('[data-theme-choice]').forEach(button => button.onclick = () => {
+    data.theme = button.dataset.themeChoice;
+    applyTheme(); save();
+    document.querySelectorAll('[data-theme-choice]').forEach(option => option.setAttribute('aria-pressed', String(option === button)));
+    document.querySelector('#theme-current').innerHTML = currentTheme();
+    document.querySelector('#settings-status').textContent = storageOK ? '' : 'Theme changed, but browser storage could not save it.';
+  });
+}
+
 function settingsPanel() {
   const baseYear = cycleYear(new Date(), data.israel);
   const prefs = preferences(data);
-  // SVG rather than a CSS gradient: hard gradient stops are not antialiased, so the diagonal looks jagged.
-  const themeSwatch = theme => `<svg class="theme-swatch swatch-${theme.id}" viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="9.5"/><path d="M16.72 3.28A9.5 9.5 0 0 1 3.28 16.72Z"/><circle class="swatch-ring" cx="10" cy="10" r="9.5"/></svg>`;
   const themeChoices = ids => themes.filter(theme => ids.includes(theme.id)).map(theme => `<option value="${theme.id}">${theme.label}</option>`).join('');
   return `<header class="titlerow"><h1>Settings</h1></header>
     <div class="settings-body">
@@ -675,10 +793,7 @@ function settingsPanel() {
       <input id="follow-device" type="checkbox" role="switch" ${prefs.followDevice ? 'checked' : ''}>
     </label>
     ${prefs.followDevice ? `<label class="setting-row">Light theme<select id="light-theme">${themeChoices(LIGHT_THEMES)}</select></label>
-    <label class="setting-row">Dark theme<select id="dark-theme">${themeChoices(DARK_THEMES)}</select></label>` : `<div class="appearance-group">
-    <div class="theme-options" role="group" aria-label="Theme">
-      ${themes.map(theme => `<button type="button" class="theme-option" data-theme-choice="${theme.id}" aria-pressed="${data.theme === theme.id}">${themeSwatch(theme)}${theme.label}</button>`).join('')}
-    </div></div>`}
+    <label class="setting-row">Dark theme<select id="dark-theme">${themeChoices(DARK_THEMES)}</select></label>` : `<button type="button" class="setting-row theme-row" id="choose-theme" aria-haspopup="dialog">Theme<span class="theme-current"><span id="theme-current">${currentTheme()}</span><span class="settings-chevron" aria-hidden="true">›</span></span></button>`}
     <label class="setting-row">Text size<select id="text-size"><option value="standard">Standard</option><option value="larger">Larger</option></select></label>
     <label class="setting-row glass-setting">Tab bar glass
       <span class="glass-slider"><span aria-hidden="true">Opaque</span><input id="glass-level" type="range" min="0" max="100" step="1"><span aria-hidden="true">Very glassy</span></span>
@@ -792,12 +907,8 @@ function wireSettings() {
     document.querySelector('#default-commentary option[value="rashi"]').textContent = name;
     document.querySelector('#settings-status').textContent = storageOK ? '' : 'Peirush changed, but browser storage could not save it.';
   };
-  document.querySelectorAll('[data-theme-choice]').forEach(button => button.onclick = () => {
-    data.theme = button.dataset.themeChoice;
-    applyTheme(); save();
-    document.querySelectorAll('[data-theme-choice]').forEach(option => option.setAttribute('aria-pressed', String(option === button)));
-    document.querySelector('#settings-status').textContent = storageOK ? '' : 'Theme changed, but browser storage could not save it.';
-  });
+  const chooseTheme = document.querySelector('#choose-theme');
+  if (chooseTheme) chooseTheme.onclick = themeDialog;
   const updateReadingSettings = () => {
     data.israel = document.querySelector('#location').value === 'true';
     year = Number(document.querySelector('#cyear').value);
@@ -926,6 +1037,11 @@ function previewImport(imported, settingsIncluded) {
   }, 'Could not import progress. Check browser storage and your account, then try again.');
 }
 function updateSyncStatus() {
+  const accountTab = document.querySelector('#account');
+  if (accountTab) {
+    accountTab.toggleAttribute('data-alert', syncProblem);
+    accountTab.setAttribute('aria-label', accountTabName());
+  }
   const element = document.querySelector('#sync-status');
   if (!element) return;
   const { status, user, storageOK } = session.snapshot();
@@ -954,13 +1070,17 @@ function confirmDeleteProgress() {
   }, user ? 'Could not delete all progress yet. A saved deletion request will retry when connected. Check sync status in Account.' : 'Could not delete all progress. Check browser storage, then try again.');
 }
 
+let settled = false; // Whether the last sync that mattered has been announced.
+session.onPlaces(moved => reader.placesMoved(moved));
 session.subscribe((snapshot, { refresh, accountChanged }) => {
   const previousCalendar = data.israel;
   const previousUser = user;
-  ({ data, user, storageOK, ready } = snapshot);
+  ({ data, user, storageOK, ready, syncProblem } = snapshot);
   if (user || previousUser) chooseGuest(false);
   applyTheme();
   if (accountChanged) {
+    settled = false;
+    dismissUndo();
     completedFeedback = null;
     document.querySelector('.dialog')?.removeAttribute('aria-busy');
     closeModal();
@@ -974,7 +1094,10 @@ session.subscribe((snapshot, { refresh, accountChanged }) => {
     refreshUnlessDialogOpen();
   }
   updateSyncStatus();
-  if (snapshot.status === 'ok') announce('Progress synced.');
+  // The routine check each minute has nothing to say.
+  if (['pending', 'error'].includes(snapshot.status)) settled = false;
+  if (snapshot.status === 'ok' && !settled) { settled = true; announce('Progress synced.'); }
+  if (accountChanged) prefetchWhenIdle();
 });
 // Refresh an open app after midnight or returning to it in a new cycle.
 let calendarDay = new Date().toDateString();
@@ -985,10 +1108,13 @@ const refreshCalendar = () => {
   calendarDay = today;
   if (year === oldCycle) year = cycleYear(new Date(), data.israel);
   refreshUnlessDialogOpen();
+  prefetchText();
 };
 setInterval(refreshCalendar, 60000);
 // With accounts, the session's first event says whose reader this is, and resumes it there.
 if (ready) resumeReader();
-document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') refreshCalendar(); });
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') { refreshCalendar(); prefetchText(); } });
+window.addEventListener('online', prefetchText);
 render();
+prefetchWhenIdle();
 }

@@ -1,4 +1,4 @@
-import { checkedReadings, switchCommentary } from './fixtures.js';
+import { checkedReadings, switchCommentary, chooseTheme } from './fixtures.js';
 import { wholeReadingPatch } from '../src/readings.js';
 import { test, expect } from '@playwright/test';
 import { readFile } from 'node:fs/promises';
@@ -120,6 +120,9 @@ test('default theme is grayscale', async ({ page }) => {
   await expect(page.locator('body')).toHaveCSS('background-color', 'rgb(245, 245, 245)');
   await expect(page.locator('meta[name="theme-color"]')).toHaveAttribute('content', '#f5f5f5');
   await page.getByRole('button', { name: 'Settings', exact: true }).click();
+  await expect(page.locator('#choose-theme')).toHaveText(/Grayscale/);
+  await page.locator('#choose-theme').click();
+  await expect(page.locator('[data-theme-choice]')).toHaveCount(20);
   await expect(page.locator('[data-theme-choice="grayscale"]')).toHaveAttribute('aria-pressed', 'true');
   await expect(page.locator('[data-theme-choice="forest"]')).toHaveAttribute('aria-pressed', 'false');
 });
@@ -128,6 +131,7 @@ test('all themes apply immediately, persist, and keep progress', async ({ page }
   await seedProgress(page);
   for (const [theme, background] of [['grayscale', 'rgb(245, 245, 245)'], ['dark-grayscale', 'rgb(23, 23, 23)'], ['forest', 'rgb(250, 249, 246)'], ['forest-dark', 'rgb(21, 24, 23)'], ['parchment', 'rgb(245, 239, 225)'], ['midnight', 'rgb(14, 19, 32)'], ['tekhelet', 'rgb(238, 243, 251)'], ['kinneret', 'rgb(11, 26, 30)'], ['jerusalem-stone', 'rgb(236, 231, 223)'], ['olive-press', 'rgb(21, 22, 14)'], ['pomegranate', 'rgb(251, 241, 241)'], ['havdalah', 'rgb(23, 16, 33)'], ['etrog', 'rgb(249, 246, 220)'], ['negev', 'rgb(26, 19, 14)'], ['argaman', 'rgb(243, 240, 251)'], ['lailah', 'rgb(0, 0, 0)'], ['shkiah', 'rgb(253, 241, 231)'], ['kiddush', 'rgb(28, 12, 18)'], ['hadas', 'rgb(235, 244, 238)'], ['bareket', 'rgb(7, 25, 15)']]) {
     await page.getByRole('button', { name: 'Settings', exact: true }).click();
+    await page.locator('#choose-theme').click();
     await page.locator(`[data-theme-choice="${theme}"]`).click();
     await expect(page.locator('html')).toHaveAttribute('data-theme', theme);
     await expect(page.locator('body')).toHaveCSS('background-color', background);
@@ -254,7 +258,7 @@ test('failed cloud reset preserves local progress and shows a retryable error', 
 test('settings save to the account and changes from another device apply here', async ({ page }) => {
   const cloud = await mockAccount(page);
   await page.locator('#settings').click();
-  await page.locator('[data-theme-choice="midnight"]').click();
+  await chooseTheme(page, 'midnight');
   await page.getByLabel('Peirush', { exact: true }).fill('Ramban');
   await page.getByLabel('Text size').selectOption('larger');
   await expect.poll(() => cloud.getProfile()).toMatchObject({ theme: 'midnight', peirush_name: 'Ramban', text_size: 'larger' });
@@ -264,7 +268,7 @@ test('settings save to the account and changes from another device apply here', 
   await page.evaluate(() => window.dispatchEvent(new Event('online')));
   await expect(page.locator('html')).toHaveAttribute('data-theme', 'parchment');
   await expect(page.locator('html')).toHaveAttribute('data-text-size', 'standard');
-  await expect(page.locator('[data-theme-choice="parchment"]')).toHaveAttribute('aria-pressed', 'true');
+  await expect(page.locator('#theme-current')).toHaveText('Parchment');
   await expect(page.getByLabel('Peirush', { exact: true })).toHaveValue('Sforno');
   await page.locator('#tracker').click();
   await expect(page.locator('#switch-commentary')).toHaveText('Switch to Sforno for this parsha');

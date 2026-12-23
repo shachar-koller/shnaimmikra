@@ -1,6 +1,6 @@
 import { test, expect } from '@playwright/test';
 import { mockAccount } from './account-helper.js';
-import { checkedReadings, switchCommentary } from './fixtures.js';
+import { checkedReadings, switchCommentary, chooseTheme } from './fixtures.js';
 
 test.beforeEach(async ({ page }) => {
   await page.clock.setFixedTime(new Date('2026-10-11T12:00:00Z'));
@@ -197,7 +197,7 @@ test('all themes and long custom commentary names fit at 320px with either check
     await page.evaluate(layout => { document.querySelector('#app').dataset.checkboxLayout = layout; }, layout);
     for (const theme of ['grayscale', 'dark-grayscale', 'forest', 'forest-dark', 'parchment', 'midnight', 'tekhelet', 'kinneret', 'jerusalem-stone', 'olive-press', 'pomegranate', 'havdalah', 'etrog', 'negev', 'argaman', 'lailah', 'shkiah', 'kiddush', 'hadas', 'bareket']) {
       await page.locator('#settings').click();
-      await page.locator(`[data-theme-choice="${theme}"]`).click();
+      await chooseTheme(page, theme);
       await page.locator('#tracker').click();
       expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
       const boxes = await page.locator('#aliyos-mikra1 button').evaluateAll(elements => elements.map(element => element.getBoundingClientRect().height));

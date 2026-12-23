@@ -1,5 +1,5 @@
 import { HDate, Sedra, months } from '@hebcal/core';
-import { readingComplete } from './readings.js';
+import { hasReadingProgress, readingComplete } from './readings.js';
 export const complete = p => steps(p) === 3;
 export const steps = p => Number(readingComplete(p, 'mikra1')) + Number(readingComplete(p, 'mikra2'))
   + Number(readingComplete(p, 'onkelos') || readingComplete(p, 'rashi'));
@@ -39,6 +39,23 @@ export function localShabbosDate(gregDate) {
 export function currentParsha(rows, now = new Date()) {
  const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
  return rows.find(r => localShabbosDate(r.date) >= today) || rows.at(-1);
+}
+/** This week's parshiyos and next week's, across the end of a cycle. */
+export function upcomingParshiyos(now = new Date(), israel = false) {
+ const year = cycleYear(now, israel);
+ const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+ const ahead = [...schedule(year, israel), ...schedule(year + 1, israel)].filter(r => localShabbosDate(r.date) >= today);
+ const weeks = [...new Set(ahead.map(r => r.date.getTime()))].slice(0, 2);
+ return ahead.filter(r => weeks.includes(r.date.getTime())).map(r => r.id);
+}
+/**
+ * Parshiyos whose Shabbos passed unfinished. Someone who starts partway through a cycle
+ * hasn't missed what came before, so it counts from the first parsha with any checks.
+ */
+export function catchUpRows(rows, progressOf, week) {
+ const passed = rows.filter(r => r.date < week.date);
+ const first = passed.findIndex(r => hasReadingProgress(progressOf(r.id)));
+ return first < 0 ? [] : passed.slice(first).filter(r => !complete(progressOf(r.id)));
 }
 export function shabbosCountdown(targetDate, now = new Date()) {
  const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());

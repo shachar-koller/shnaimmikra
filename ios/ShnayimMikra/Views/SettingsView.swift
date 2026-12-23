@@ -29,7 +29,17 @@ struct SettingsView: View {
                             ForEach(darkThemes, id: \.self) { Text(Theme.named($0).label).tag($0) }
                         }
                     } else {
-                        ThemeGrid()
+                        NavigationLink {
+                            ThemePage()
+                        } label: {
+                            let theme = Theme.named(app.data.theme)
+                            LabeledContent("Theme") {
+                                HStack(spacing: 8) {
+                                    Swatch(theme: theme)
+                                    Text(theme.label).foregroundStyle(palette.muted)
+                                }
+                            }
+                        }
                     }
                     Picker("Text size", selection: binding(prefs.textSize) { app.saveSettings(["textSize": .string($0.rawValue)]) }) {
                         Text("Standard").tag(TextSize.standard)
@@ -100,7 +110,7 @@ struct SettingsView: View {
             .navigationTitle("Settings")
         }
         .onAppear { peirush = app.data.settings["peirushName"] == nil ? "" : app.data.peirushLabel }
-        .task(id: prefs.reminderDays) { notifications = await Reminders.permission() }
+        .task(id: app.remindersApplied) { notifications = await Reminders.permission() }
         .fileImporter(isPresented: $restoring, allowedContentTypes: [.json]) { result in restore(result) }
         .sheet(item: $preview) { preview in
             ImportPreviewView(preview: preview).environment(app).environment(\.palette, palette)
@@ -132,7 +142,7 @@ struct SettingsView: View {
         switch notifications {
         case .denied: return "Notifications are off for Shnayim Mikra. Turn them on in the Settings app to get reminders."
         case .notAsked: return "Choose a day again to allow notifications on this device."
-        case .allowed: return "This device will remind you at that time on each chosen day."
+        case .allowed: return "Each reminder says what’s next, and there are none once that week’s parsha is finished. Open the app now and then to keep them up to date with what you mark elsewhere."
         }
     }
 
@@ -193,6 +203,20 @@ struct SettingsView: View {
                     : "Could not delete all progress. Check this device's storage, then try again."
             }
         }
+    }
+}
+
+/// Themes apply as they're tapped, so the page itself is the preview.
+struct ThemePage: View {
+    @Environment(\.palette) private var palette
+
+    var body: some View {
+        ScrollView {
+            ThemeGrid().padding(20)
+        }
+        .background(palette.page)
+        .navigationTitle("Theme")
+        .navigationBarTitleDisplayMode(.inline)
     }
 }
 

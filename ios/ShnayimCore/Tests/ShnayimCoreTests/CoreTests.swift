@@ -19,12 +19,27 @@ final class FakeCloud: CloudAdapter {
     var writes: [[String: Bool]] = []
     var profileWrites: [[String: JSONValue]] = []
 
-    func pull(userId: String) async throws -> RemoteState {
+    var places: [SavedPlace] = []
+    var revisions = Revisions()
+    var pulls: [Revisions] = []
+
+    func pull(userId: String, known: Revisions) async throws -> RemoteState {
         if offline { throw DataError("offline") }
-        return RemoteState(progress: progress, profile: profile)
+        pulls.append(known)
+        let same = revisions.progress != nil && revisions.progress == known.progress
+        return RemoteState(progress: same ? nil : progress, profile: profile, places: places, revisions: revisions)
+    }
+    func writePlaces(userId: String, _ sent: [SavedPlace]) async throws {
+        if offline { throw DataError("offline") }
+        for place in sent {
+            if let current = places.first(where: { $0.year == place.year && $0.id == place.id }), current.at >= place.at { continue }
+            places.removeAll { $0.year == place.year && $0.id == place.id }
+            places.append(place)
+        }
     }
     func writeProgress(userId: String, key: String, patch: [String: Bool]) async throws {
         if offline { throw DataError("offline") }
+        if let revision = revisions.progress { revisions.progress = revision + 1 }
         writes.append(patch)
         progress[key] = (progress[key] ?? [:]).merging(patch) { _, new in new }
     }
@@ -168,6 +183,45 @@ final class SyncTests: XCTestCase {
         await engineB.stop()
     }
 
+    func testAnUnchangedAccountIsNotDownloadedAgain() async throws {
+        let cloud = FakeCloud()
+        cloud.revisions = Revisions(progress: 1, places: 0)
+        cloud.progress = [key: ["mikra1_1": true]]
+        let repo = repository()
+        let engine = SyncEngine(repository: repo, cloud: cloud, userId: "alice")
+        try await engine.sync()
+        try await engine.sync()
+        XCTAssertEqual(cloud.pulls, [Revisions(), Revisions(progress: 1, places: 0)])
+        XCTAssertEqual(try repo.read("alice").data.progress, [key: ["mikra1_1": true]])
+        try repo.reading("alice", key: key, patch: ["mikra2_1": true])
+        try await engine.sync()
+        XCTAssertEqual(try repo.read("alice").data.progress, [key: ["mikra1_1": true, "mikra2_1": true]])
+        await engine.stop()
+    }
+
+    func testTheLatestReadingPlaceWinsOnEveryDevice() async throws {
+        let cloud = FakeCloud()
+        let phone = ReaderStore(store: MemorySettingsStore()), tablet = ReaderStore(store: MemorySettingsStore())
+        var moved: [SavedPlace] = []
+        let a = SyncEngine(repository: repository(), cloud: cloud, userId: "alice", places: phone)
+        let b = SyncEngine(repository: repository(), cloud: cloud, userId: "alice", places: tablet, onPlaces: { moved += $0 })
+        let early = ReaderPosition(aliyah: 1, ref: "7:1"), late = ReaderPosition(aliyah: 4, ref: "9:8", part: .second, end: true)
+        tablet.savePosition(owner: "alice", year: 5787, id: "Noach", early, now: 100)
+        phone.savePosition(owner: "alice", year: 5787, id: "Noach", late, now: 200)
+        phone.savePosition(owner: nil, year: 5787, id: "Bereshit", early, now: 200)
+        try await a.sync()
+        try await b.sync()
+        XCTAssertEqual(cloud.places, [SavedPlace(year: 5787, id: "Noach", at: 200, position: late)])
+        XCTAssertEqual(moved, cloud.places)
+        XCTAssertEqual(tablet.position(owner: "alice", year: 5787, id: "Noach"), late)
+        XCTAssertTrue(phone.unsentPlaces(owner: "alice").isEmpty && tablet.unsentPlaces(owner: "alice").isEmpty)
+        // A slow clock still moves forward from a place another device saved.
+        tablet.savePosition(owner: "alice", year: 5787, id: "Noach", early, now: 150)
+        XCTAssertEqual(tablet.unsentPlaces(owner: "alice").first?.at, 201)
+        await a.stop()
+        await b.stop()
+    }
+
     func testClearPersistsTheResetBeforeContactingTheServer() async throws {
         let cloud = FakeCloud()
         cloud.progress = [key: checked(.mikra1)]
@@ -199,6 +253,62 @@ final class SyncTests: XCTestCase {
         XCTAssertEqual(states.filter { $0 == .syncing }.count, 1)
         XCTAssertEqual(states.last, .ok)
         await engine.stop()
+    }
+}
+
+final class CatchUpAndReminderTests: XCTestCase {
+    private let calendar = ParshaCalendar.shared
+    private let finished = checked(.mikra1).merging(checked(.mikra2)) { $1 }.merging(checked(.rashi)) { $1 }
+
+    func testCatchingUpStartsAtTheFirstParshaWithChecks() {
+        let rows = calendar.schedule(year: 5787)
+        let week = currentParsha(rows, today: LocalDay(year: 2026, month: 11, day: 8))
+        XCTAssertEqual(week.id, "Toldot")
+        func ids(_ progress: [String: ParshaProgress]) -> [String] { catchUpRows(rows, week: week) { progress[$0] ?? [:] }.map(\.id) }
+        XCTAssertEqual(ids([:]), [])
+        XCTAssertEqual(ids(["Toldot": ["mikra1_1": true]]), [])
+        XCTAssertEqual(ids(["Noach": ["rashi_4": true], "Vayera": finished]), ["Noach", "Lech-Lecha", "Chayei Sara"])
+    }
+
+    func testTheNextReadingFollowsEitherWayOfLearning() {
+        let byAliyah = aliyahCompletionPatch(0).merging(aliyahCompletionPatch(1)) { $1 }
+        XCTAssertEqual(nextReading(byAliyah, commentary: .onkelos)?.reading, .mikra1)
+        XCTAssertEqual(nextReading(byAliyah, commentary: .onkelos)?.aliyah, 2)
+        let byReading = checked(.mikra1).merging(["mikra2_1": true]) { $1 }
+        XCTAssertEqual(nextReading(byReading, commentary: .onkelos)?.reading, .mikra2)
+        XCTAssertEqual(nextReading(byReading, commentary: .onkelos)?.aliyah, 1)
+        XCTAssertNil(nextReading(finished, commentary: .onkelos))
+    }
+
+    private func plan(_ data: AppData, minutes: Int = 0, limit: Int = 60) -> [PlannedReminder] {
+        // Sunday of the week of Noach.
+        planReminders(data: data, calendar: calendar, today: LocalDay(year: 2026, month: 10, day: 11), minutesNow: minutes, limit: limit) { _, _ in .onkelos }
+    }
+
+    func testRemindersSayWhatIsNextAndSkipFinishedWeeks() {
+        var data = AppData.empty()
+        XCTAssertEqual(plan(data), [])
+        data.settings["reminderDays"] = .array([JSONValue(0), JSONValue(2)])
+        data.settings["reminderTime"] = .string("19:00")
+        data.progress["5787:Noach"] = checked(.mikra1)
+        let first = plan(data)
+        XCTAssertEqual(first.count, 60)
+        XCTAssertEqual(first[0], PlannedReminder(day: LocalDay(year: 2026, month: 10, day: 11), title: "Shnayim Mikra: Noach", body: "Next: Mikra II, Rishon. 1 of 3 done."))
+        XCTAssertEqual(first[1].day, LocalDay(year: 2026, month: 10, day: 13))
+        XCTAssertEqual(first[2].title, "Shnayim Mikra: Lech Lecha")
+        XCTAssertEqual(first[2].body, "Next: Mikra I, Rishon.")
+        XCTAssertTrue(first[59].body.hasSuffix("Open the app to keep reminders coming."))
+        XCTAssertEqual(plan(data, minutes: 19 * 60)[0].day, LocalDay(year: 2026, month: 10, day: 13), "today's time has passed")
+        data.progress["5787:Noach"] = finished
+        XCTAssertEqual(plan(data)[0].title, "Shnayim Mikra: Lech Lecha")
+    }
+
+    func testOneDayAWeekStillFillsThePlanAcrossCycles() {
+        var data = AppData.empty()
+        data.settings["reminderDays"] = .array([JSONValue(4)])
+        let planned = plan(data)
+        XCTAssertEqual(planned.count, 60)
+        XCTAssertEqual(planned.last!.day.number - planned[0].day.number, 59 * 7)
     }
 }
 

@@ -145,7 +145,8 @@ export function createRepository(storage) {
     }),
     acceptRemote: (userId, { progress, profile }) => change(userId, record => {
       // Server state is authoritative except for explicit, unacknowledged edits.
-      record.data.progress = normalizeData({ progress }).progress;
+      // Without progress, nothing has changed there since the last pull.
+      if (progress) record.data.progress = normalizeData({ progress }).progress;
       for (const [key, fields] of Object.entries(record.pending.progress)) {
         const next = applyReadingPatch(record.data.progress[key], pendingValues(fields));
         if (Object.keys(next).length) record.data.progress[key] = next;

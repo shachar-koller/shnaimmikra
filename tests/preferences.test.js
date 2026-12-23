@@ -86,9 +86,9 @@ test('invalid account values fall back to defaults instead of breaking the app',
 
 test('the cloud adapter maps every setting to its own column', async () => {
   const calls = [];
-  const row = { israel: true, commentary: 'rashi', theme: 'midnight', peirush_name: 'Ramban', follow_device: true, light_theme: 'forest', dark_theme: 'midnight', text_size: 'larger', glass: 35, naming: 'hebrew', confetti: false, vibration: false, default_reader_mode: 'cards', reminder_days: [1, 4], reminder_time: '18:30' };
+  const row = { israel: true, commentary: 'rashi', theme: 'midnight', peirush_name: 'Ramban', follow_device: true, light_theme: 'forest', dark_theme: 'midnight', text_size: 'larger', glass: 35, naming: 'hebrew', confetti: false, vibration: false, default_reader_mode: 'cards', reminder_days: [1, 4], reminder_time: '18:30', progress_revision: 4, places_revision: 2 };
   const query = result => {
-    const chain = { select: columns => { calls.push(columns); return chain; }, eq: () => chain, order: () => chain, range: async () => ({ data: [], error: null }), maybeSingle: async () => result };
+    const chain = { select: columns => { calls.push(columns); return chain; }, eq: () => chain, order: () => chain, limit: async () => ({ data: [], error: null }), range: async () => ({ data: [], error: null }), maybeSingle: async () => result };
     return chain;
   };
   const cloud = createCloudAdapter({ from: table => table === 'profiles'

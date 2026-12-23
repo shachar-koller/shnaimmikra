@@ -17,6 +17,8 @@ final class AppModel {
     let auth = AuthService()
     private let repository = Repository(storage: FileRecordStorage())
     private let defaults = UserDefaults.standard
+    /// Reading places, shared by the reader and sync.
+    @ObservationIgnored let places = ReaderStore(store: DefaultsSettingsStore())
     @ObservationIgnored private var engine: SyncEngine?
     @ObservationIgnored private var queue: Task<Void, Never>?
     @ObservationIgnored private var initialized = false
@@ -28,6 +30,9 @@ final class AppModel {
     private(set) var data: AppData = .empty()
     private(set) var status: SyncStatus = .local
     private(set) var storageOK = true
+    /// Syncs failed in a row. One is usually the phone waking up, and fixes itself.
+    private var failures = 0
+    var syncProblem: Bool { !storageOK || failures > 1 }
     private(set) var ready: Bool
     var guestChosen: Bool {
         didSet { defaults.set(guestChosen ? true : nil, forKey: "shnaim-mikra-guest-choice") }
@@ -36,7 +41,7 @@ final class AppModel {
     var tab: Tab = .tracker {
         didSet {
             if oldValue == .chumash && tab != .chumash { reader.left() }
-            if oldValue != tab { statusMessage = "" }
+            if oldValue != tab { statusMessage = ""; undo = nil }
         }
     }
     var year: Int
@@ -54,6 +59,15 @@ final class AppModel {
     /// The last message about an action on the Settings or Account tab.
     var statusMessage = ""
     var busy = false
+    /// Several checks changed at once, which can be taken back for a moment.
+    private(set) var undo: Undo?
+    @ObservationIgnored private var undoTimer: Task<Void, Never>?
+    /// Counts finished rounds of scheduling, so Settings can check permission again.
+    private(set) var remindersApplied = 0
+    @ObservationIgnored private var reminderTask: Task<Void, Never>?
+    /// Kept until a round runs, so a newer one replacing it still asks for permission.
+    @ObservationIgnored private var askForReminders = false
+    @ObservationIgnored private var sleepToken = UIBackgroundTaskIdentifier.invalid
     @ObservationIgnored private var commentaryPicks: [String: Reading] = [:]
 
     var cloudEnabled: Bool { auth != nil }
@@ -84,8 +98,10 @@ final class AppModel {
             for index in 0..<3 { patch[aliyahField(.mikra2, index)] = true }
             setProgress(week.id, patch)
             expanded[viewKey(week.id)] = [.mikra2]
-            for row in rows.prefix(while: { $0.day < week.day }).suffix(3) {
-                setProgress(row.id, [Reading.mikra1, .mikra2, .onkelos].reduce(into: [:]) { $0.merge(wholeReadingPatch($1, checked: true)) { $1 } })
+            for (index, row) in rows.prefix(while: { $0.day < week.day }).suffix(3).enumerated() {
+                // The middle one is left to catch up on.
+                let readings: [Reading] = index == 1 ? [.mikra1] : [.mikra1, .mikra2, .onkelos]
+                setProgress(row.id, readings.reduce(into: [:]) { $0.merge(wholeReadingPatch($1, checked: true)) { $1 } })
             }
         }
         if let raw = arguments.string(forKey: "debugTab"), let tab = Tab(rawValue: raw) { self.tab = tab }
@@ -132,6 +148,8 @@ final class AppModel {
         engine = nil
         let previousUser = user
         user = next
+        failures = 0
+        undo = nil
         ready = true
         load()
         status = next == nil ? .local : .pending
@@ -143,17 +161,22 @@ final class AppModel {
         activeSefer = nil
         tab = .tracker
         statusMessage = ""
-        Task { await Reminders.apply(data.preferences, ask: false) }
+        planReminders()
         guard let next, let auth else { return }
         let owner = next.id
-        let engine = SyncEngine(repository: repository, cloud: SupabaseCloud(client: auth.client), userId: owner,
+        let engine = SyncEngine(repository: repository, cloud: SupabaseCloud(client: auth.client), userId: owner, places: places,
             onState: { [weak self] value in
                 guard let self, self.user?.id == owner else { return }
+                if value == .ok { self.failures = 0 } else if value == .error { self.failures += 1 }
                 self.status = value
             },
             onData: { [weak self] value in
                 guard let self, self.user?.id == owner else { return }
                 self.receive(value)
+            },
+            onPlaces: { [weak self] moved in
+                guard let self, self.user?.id == owner else { return }
+                self.reader.placesMoved(moved)
             })
         self.engine = engine
         try? await engine.sync()
@@ -168,9 +191,53 @@ final class AppModel {
             chosen = nil
             activeSefer = nil
         }
-        let before = previous.preferences, after = value.preferences
-        if before.reminderDays != after.reminderDays || before.reminderTime != after.reminderTime {
-            Task { await Reminders.apply(after, ask: false) }
+        if previous != value { planReminders() }
+    }
+
+    /// The reader saved a new place. It waits its turn rather than syncing at once.
+    func placeSaved() { engine?.placeChanged() }
+
+    /// Leaving the app is the last chance to send changes before picking up another device.
+    func finishBeforeSleep() {
+        planReminders()
+        endSleepWork()
+        sleepToken = UIApplication.shared.beginBackgroundTask { [weak self] in
+            MainActor.assumeIsolated { self?.endSleepWork() }
+        }
+        let token = sleepToken
+        let engine = engine, reminders = reminderTask
+        let unsent = user.map { !places.unsentPlaces(owner: $0.id).isEmpty } ?? false
+        Task {
+            await reminders?.value
+            if unsent || status == .pending { try? await engine?.sync() }
+            if token == sleepToken { endSleepWork() }
+        }
+    }
+
+    private func endSleepWork() {
+        guard sleepToken != .invalid else { return }
+        UIApplication.shared.endBackgroundTask(sleepToken)
+        sleepToken = .invalid
+    }
+
+    /// Rewrites the scheduled reminders from what is known now, one round at a time.
+    func planReminders(ask: Bool = false) {
+        if ask { askForReminders = true }
+        let previous = reminderTask
+        previous?.cancel()
+        reminderTask = Task {
+            await previous?.value
+            // A run of quick checks needs only one round.
+            try? await Task.sleep(for: .milliseconds(300))
+            guard !Task.isCancelled else { return }
+            let ask = askForReminders
+            askForReminders = false
+            let time = data.preferences.reminderHourMinute
+            let now = Calendar.current.dateComponents([.hour, .minute], from: Date())
+            let planned = ShnayimCore.planReminders(data: data, calendar: calendar, today: .today(),
+                                                    minutesNow: (now.hour ?? 0) * 60 + (now.minute ?? 0)) { commentaryOf($1, year: $0) }
+            await Reminders.apply(planned, hour: time.hour, minute: time.minute, ask: ask)
+            remindersApplied += 1
         }
     }
 
@@ -181,6 +248,7 @@ final class AppModel {
             data = record.data
             storageOK = true
             if record.hasPending { engine?.changed() }
+            planReminders()
             return true
         } catch {
             storageOK = false
@@ -227,7 +295,6 @@ final class AppModel {
         guard mutate({ try repository.importData($0, imported, settings: settings) }) else {
             throw DataError("Could not import progress. Check storage and your account, then try again.")
         }
-        Task { await Reminders.apply(data.preferences, ask: false) }
     }
 
     /// Refreshes an open app after midnight, or on returning to it in a new cycle.
@@ -251,16 +318,20 @@ final class AppModel {
     var themeId: String { data.resolvedTheme(systemDark: systemDark) }
 
     func state(_ id: String) -> ParshaProgress { data.progress(year: year, id: id) }
-    func viewKey(_ id: String) -> String { "\(owner ?? "guest"):\(year):\(id)" }
+    func viewKey(_ id: String) -> String { viewKey(id, year: year) }
+    private func viewKey(_ id: String, year: Int) -> String { "\(owner ?? "guest"):\(year):\(id)" }
+    /// Past parshiyos still to finish, in the cycle happening now.
+    var catchUp: [ParshaRow] { year == thisCycle ? catchUpRows(rows, week: weekly) { state($0) } : [] }
     func readingLabel(_ reading: Reading) -> String { data.readingLabel(reading) }
     func titleName(_ names: [String]) -> String { ShnayimCore.titleName(names, naming) }
     func heroName(_ names: [String]) -> String { ShnayimCore.heroName(names, naming) }
 
-    private func pickKey(_ id: String) -> String { "commentary-pick:\(viewKey(id))" }
+    private func pickKey(_ id: String, year: Int? = nil) -> String { "commentary-pick:\(viewKey(id, year: year ?? self.year))" }
     /// Covers a parsha switched before anything is checked. Once there are checks, they decide.
-    private func pickedCommentary(_ id: String) -> Reading? {
-        if let saved = defaults.string(forKey: pickKey(id)).flatMap(Reading.init(rawValue:)), saved.isCommentary { return saved }
-        return commentaryPicks[pickKey(id)]
+    private func pickedCommentary(_ id: String, year: Int) -> Reading? {
+        let key = pickKey(id, year: year)
+        if let saved = defaults.string(forKey: key).flatMap(Reading.init(rawValue:)), saved.isCommentary { return saved }
+        return commentaryPicks[key]
     }
     private func pickCommentary(_ id: String, _ commentary: Reading) {
         commentaryPicks[pickKey(id)] = commentary
@@ -271,8 +342,9 @@ final class AppModel {
         commentaryPicks = commentaryPicks.filter { !$0.key.hasPrefix(prefix) }
         for key in defaults.dictionaryRepresentation().keys where key.hasPrefix(prefix) { defaults.removeObject(forKey: key) }
     }
-    func commentaryOf(_ id: String) -> Reading {
-        chosenCommentary(state(id), fallback: pickedCommentary(id) ?? data.commentary)
+    func commentaryOf(_ id: String, year: Int? = nil) -> Reading {
+        let year = year ?? self.year
+        return chosenCommentary(data.progress(year: year, id: id), fallback: pickedCommentary(id, year: year) ?? data.commentary)
     }
 
     /// The reading in progress, as "Mikra II: 3 of 7 aliyos".
@@ -289,15 +361,49 @@ final class AppModel {
 
     @discardableResult
     func setProgress(_ id: String, _ patch: [String: Bool]) -> Bool {
-        mutate { try repository.reading($0, key: progressKey(year, id), patch: patch) }
+        undo = nil
+        return mutate { try repository.reading($0, key: progressKey(year, id), patch: patch) }
+    }
+
+    struct Undo {
+        let id = UUID()
+        let key: String
+        let restore: [String: Bool]
+        let message: String
+    }
+
+    /// Offers to take `patch` back, restoring exactly the checks it changed.
+    func offerUndo(_ id: String, before: ParshaProgress, patch: [String: Bool], message: String) {
+        let restore = patch.filter { $0.value != (before[$0.key] == true) }.mapValues { !$0 }
+        undoTimer?.cancel()
+        guard !restore.isEmpty else { undo = nil; return }
+        undo = Undo(key: progressKey(year, id), restore: restore, message: message)
+        UIAccessibility.post(notification: .announcement, argument: "\(message). Undo is available.")
+        undoTimer = Task { [weak self] in
+            // VoiceOver needs longer to get there.
+            try? await Task.sleep(for: .seconds(UIAccessibility.isVoiceOverRunning ? 30 : 8))
+            guard !Task.isCancelled else { return }
+            self?.undo = nil
+        }
+    }
+
+    func applyUndo() {
+        guard let undo else { return }
+        self.undo = nil
+        completedFeedback = nil
+        mutate { try repository.reading($0, key: undo.key, patch: undo.restore) }
     }
 
     /// Saves a progress change from the tracker, with its feedback.
-    func updateReading(_ id: String, _ reading: Reading, _ patch: [String: Bool]) {
+    func updateReading(_ id: String, _ reading: Reading, _ patch: [String: Bool], bulk: Bool = false) {
+        let previous = state(id)
         let before = readingCount(state(id), reading)
         let wasComplete = isComplete(state(id))
         guard setProgress(id, patch) else { return }
         if reading.isCommentary { pickCommentary(id, reading) }
+        if bulk {
+            offerUndo(id, before: previous, patch: patch, message: "\(readingLabel(reading)) \(readingComplete(state(id), reading) ? "marked" : "cleared")")
+        }
         let finished = !wasComplete && isComplete(state(id))
         completedFeedback = finished ? viewKey(id) : nil
         if finished { celebrate() }
@@ -310,7 +416,7 @@ final class AppModel {
     }
 
     func toggleReading(_ id: String, _ reading: Reading) {
-        updateReading(id, reading, wholeReadingPatch(reading, checked: !readingComplete(state(id), reading)))
+        updateReading(id, reading, wholeReadingPatch(reading, checked: !readingComplete(state(id), reading)), bulk: true)
     }
 
     func toggleAliyah(_ id: String, _ reading: Reading, _ index: Int) {
@@ -350,7 +456,7 @@ final class AppModel {
         statusMessage = saved ? "" : "Changed, but this device could not save it."
         let after = prefs
         if before.reminderDays != after.reminderDays || before.reminderTime != after.reminderTime {
-            Task { await Reminders.apply(after, ask: true) }
+            planReminders(ask: true)
         }
     }
 

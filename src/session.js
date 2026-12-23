@@ -1,14 +1,17 @@
 import { cloudEnabled, supabase, getSession, onAuthChange, signOut } from './auth.js';
 import { createRepository, emptyData, storageKey, hasPending } from './storage.js';
 import { createCloudAdapter, createSyncEngine } from './sync.js';
+import { createReaderStore } from './reader-model.js';
 
 export function createSessionController() {
   const repository = createRepository(localStorage);
-  const listeners = new Set();
+  const places = createReaderStore();
+  const listeners = new Set(), placeListeners = new Set();
   let user = null, data = emptyData(), status = 'local', storageOK = true;
+  let failures = 0; // Syncs failed in a row. One is usually a phone waking up, and fixes itself.
   let engine = null, chain = Promise.resolve(), initialized = false, ready = !cloudEnabled;
   const lock = (name, work) => navigator.locks ? navigator.locks.request(name, work) : Promise.resolve().then(work);
-  const snapshot = () => ({ user, data, status, storageOK, ready });
+  const snapshot = () => ({ user, data, status, storageOK, ready, syncProblem: !storageOK || failures > 1 });
   const emit = (refresh = false, accountChanged = false) => {
     for (const listener of listeners) listener(snapshot(), { refresh, accountChanged });
   };
@@ -38,6 +41,7 @@ export function createSessionController() {
     await engine?.stop();
     engine = null;
     user = next;
+    failures = 0;
     ready = true;
     load();
     status = user ? 'pending' : 'local';
@@ -45,8 +49,14 @@ export function createSessionController() {
     if (!user || !cloudEnabled) return;
     const owner = user.id;
     engine = createSyncEngine({
-      repository, cloud: createCloudAdapter(supabase), userId: owner, lock,
-      onState(value) { if (user?.id === owner) { status = value; emit(); } },
+      repository, cloud: createCloudAdapter(supabase), userId: owner, places, lock,
+      onState(value) {
+        if (user?.id !== owner) return;
+        if (value === 'ok') failures = 0;
+        else if (value === 'error') failures += 1;
+        status = value; emit();
+      },
+      onPlaces(moved) { if (user?.id === owner) for (const listener of placeListeners) listener(moved); },
       onData(value) {
         if (user?.id !== owner) return;
         const changed = JSON.stringify(data) !== JSON.stringify(value);
@@ -62,6 +72,10 @@ export function createSessionController() {
   const retry = () => engine?.sync().catch(() => {});
   return {
     snapshot,
+    places,
+    /** The reader saved a new place. It waits its turn rather than syncing at once. */
+    placeSaved() { engine?.placeChanged(); },
+    onPlaces(listener) { placeListeners.add(listener); },
     subscribe(listener) { listeners.add(listener); return () => listeners.delete(listener); },
     reading(key, patch) { return mutate(owner => repository.reading(owner, key, patch)); },
     settings(patch) { return mutate(owner => repository.settings(owner, patch)); },
@@ -86,7 +100,7 @@ export function createSessionController() {
     },
     start() {
       if (cloudEnabled) {
-        chain = getSession().then(activate).catch(() => { ready = true; status = 'error'; emit(true); });
+        chain = getSession().then(activate).catch(() => { ready = true; status = 'error'; failures = 2; emit(true); });
         onAuthChange(session => {
           // Supabase calls must run outside its auth callback.
           setTimeout(() => enqueueSession(session), 0);
@@ -94,7 +108,8 @@ export function createSessionController() {
       }
       window.addEventListener('online', retry);
       document.addEventListener('visibilitychange', () => {
-        if (document.visibilityState === 'visible') retry();
+        // Leaving is the last chance to send the place before they pick up another device.
+        if (document.visibilityState === 'visible' || (user && places.unsentPlaces(user.id).length)) retry();
       });
       window.addEventListener('storage', event => {
         if (event.key === storageKey(user?.id)) {

@@ -6,7 +6,7 @@ import { preferences } from './preferences.js';
 import { ALIYAH_COUNT, ALIYAH_NAMES, aliyahField } from './readings.js';
 import { createTextLoader } from './chumash-text.js';
 import {
-  READER_MODES, SHNAYIM_MIKRA_READINGS, aliyahCompletionPatch, aliyahMarkCount, createReaderStore, isMarked, mikraPatch,
+  READER_MODES, SHNAYIM_MIKRA_READINGS, aliyahCompletionPatch, aliyahMarkCount, isMarked, mikraPatch,
   parshaReadingProgress, pasukLocation, resolvePosition, startPosition, stepPasuk,
 } from './reader-model.js';
 import { celebrate, haptic, pop, slideIn } from './motion.js';
@@ -27,7 +27,7 @@ const chevron = '<svg class="reader-title-chevron" viewBox="0 0 24 24" fill="non
 const tick = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" aria-hidden="true"><path d="m5 12 5 5 9-10"/></svg>';
 
 export function createReader(app) {
-  const store = createReaderStore();
+  const store = app.places;
   const loader = createTextLoader();
   loader.cleanup();
   const esc = app.escapeHtml;
@@ -59,6 +59,7 @@ export function createReader(app) {
     if (!dirty || !location) return;
     dirty = false;
     store.savePosition(location.owner, location.year, location.id, location.position);
+    app.placeSaved();
   }
   function setPosition(position, { later = false } = {}) {
     location.position = position;
@@ -182,19 +183,19 @@ export function createReader(app) {
       const mikraButton = reading => {
         const done = saved[aliyahField(reading, index)] === true;
         const label = app.readingLabel(reading);
-        return `<button type="button" id="reader-mark-${reading}" class="reader-mark${done ? ' done' : ''}" data-mark="${reading}" aria-disabled="${done}">${done ? tick : ''}<span>${done ? `${label} marked` : `Mark ${label}`}</span></button>`;
+        return `<button type="button" id="reader-mark-${reading}" class="reader-mark${done ? ' done' : ''}" data-mark="${reading}">${done ? tick : ''}<span>${done ? `${label} marked` : `Mark ${label}`}</span></button>`;
       };
       return `<div class="reader-marks" role="group" aria-label="${esc(`Mark a reading of ${aliyahName(index)}`)}">${mikraButton('mikra1')}${mikraButton('mikra2')}</div>
-        <p class="reader-note">Each marks one reading of this aliyah. To uncheck one, use the Tracker.</p>`;
+        <p class="reader-note">Each marks one reading of this aliyah. Tap a marked one to uncheck it.</p>`;
     }
     const done = isMarked(saved, aliyahCompletionPatch(index));
     const marks = SHNAYIM_MIKRA_READINGS.map(reading => {
       const on = saved[aliyahField(reading, index)] === true;
-      return `<li class="${on ? 'on' : ''}">${on ? tick : '<i aria-hidden="true"></i>'}<span>${app.readingLabel(reading)}</span><span class="sr-only">${on ? ' marked' : ' not marked'}</span></li>`;
+      return `<li class="${on ? 'on' : ''}"><button type="button" id="reader-check-${reading}" data-check="${reading}" role="checkbox" aria-checked="${on}">${on ? tick : '<i aria-hidden="true"></i>'}<span>${app.readingLabel(reading)}</span></button></li>`;
     }).join('');
     return `<ul class="reader-status" aria-label="${esc(`Saved for ${aliyahName(index)}`)}">${marks}</ul>
       <button type="button" id="reader-complete" class="reader-mark reader-mark-wide${done ? ' done' : ''}" aria-disabled="${done}">${done ? tick : ''}<span>${done ? 'Aliyah complete' : 'Mark aliyah complete'}</span></button>
-      <p class="reader-note">Marks Mikra I, Mikra II and Targum for this aliyah only. To uncheck, use the Tracker.</p>
+      <p class="reader-note">Marks Mikra I, Mikra II and Targum for this aliyah only. Tap one above to check or uncheck it alone.</p>
       ${commentaryNote()}`;
   }
 
@@ -495,11 +496,13 @@ export function createReader(app) {
     app.announce(`${name()} selected`);
   }
 
-  function mark(patch, focusSelector, success) {
+  function mark(patch, focusSelector, success, undoMessage = '') {
     if (isMarked(progress(), patch)) return; // Repeating changes nothing, including sync state.
-    const wasComplete = complete(progress());
+    const before = progress();
+    const wasComplete = complete(before);
     const saved = app.save(location.id, patch);
     saveNote = saved ? '' : SAVE_FAILED;
+    if (saved && undoMessage) app.offerUndo(location.id, before, patch, undoMessage, focusSelector);
     app.render();
     const control = document.querySelector(focusSelector);
     control?.focus({ preventScroll: true });
@@ -514,6 +517,15 @@ export function createReader(app) {
     } else if (prefs.vibration) haptic(6);
   }
 
+  function unmark(reading, focusSelector) {
+    const index = location.position.aliyah;
+    const saved = app.save(location.id, { [aliyahField(reading, index)]: false });
+    saveNote = saved ? '' : SAVE_FAILED;
+    app.render();
+    document.querySelector(focusSelector)?.focus({ preventScroll: true });
+    app.announce(saved ? `${app.readingLabel(reading)} unchecked for ${aliyahName(index)}.` : SAVE_FAILED);
+  }
+
   function wireEnd() {
     const index = location.position.aliyah;
     const on = (selector, handler) => {
@@ -521,10 +533,14 @@ export function createReader(app) {
       if (control) control.onclick = handler;
     };
     on('#reader-complete', () => mark(aliyahCompletionPatch(index), '#reader-complete',
-      `${aliyahName(index)} marked complete: Mikra I, Mikra II and Targum.`));
-    document.querySelectorAll('[data-mark]').forEach(button => button.onclick = () => {
-      const reading = button.dataset.mark;
-      mark(mikraPatch(reading, index), `#reader-mark-${reading}`, `${app.readingLabel(reading)} marked for ${aliyahName(index)}.`);
+      `${aliyahName(index)} marked complete: Mikra I, Mikra II and Targum.`,
+      `${aliyahName(index)} marked complete`));
+    document.querySelectorAll('[data-mark], [data-check]').forEach(button => button.onclick = event => {
+      const reading = button.dataset.mark || button.dataset.check;
+      const patch = { [aliyahField(reading, index)]: true };
+      if (!isMarked(progress(), patch)) mark(patch, `#${button.id}`, `${app.readingLabel(reading)} marked for ${aliyahName(index)}.`);
+      // The second half of a double tap isn't a wish to uncheck.
+      else if (event.detail < 2) unmark(reading, `#${button.id}`);
     });
     on('#reader-continue', () => goToAliyah(index + 1, { focus: `#reader-aliyah-${index + 1}` }));
     on('#reader-next-parsha', () => chooseParsha(nextParsha().id));
@@ -593,6 +609,21 @@ export function createReader(app) {
       opening = true;
       pendingScroll = false; saveNote = ''; retrying = false;
       store.clearMemory();
+    },
+    /** Another device read further on. Follow it, unless they are moving here right now. */
+    placesMoved(moved) {
+      if (!location || dirty || !moved.some(({ year, id }) => year === location.year && id === location.id)) return;
+      cardSwipe.cancel();
+      const position = store.position(location.owner, location.year, location.id);
+      location.position = ready() ? resolvePosition(parsha(), position) : position;
+      pendingScroll = true;
+      if (app.tab() !== 'chumash') return;
+      app.refresh();
+      app.announce(`Moved to where you last read. ${locationText()}.`);
+    },
+    /** Saves text for offline reading before it is needed. Rejects if any of it couldn't be saved. */
+    async prefetch(ids) {
+      for (const id of ids) await loader.load(id);
     },
     resume: owner => store.resume(owner),
     forget: () => store.forget(),

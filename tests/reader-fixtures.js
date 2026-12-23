@@ -30,7 +30,9 @@ export function parshaFixture(id = 'Noach', { missingTargum = [], missingTorah =
 }
 
 /** Serves fixtures instead of the shipped files. `hold` lets a test finish responses out of order. */
-export async function mockText(page, overrides = {}) {
+export async function mockText(page, overrides = {}, { prefetch = false } = {}) {
+  // Data saver turns off fetching ahead, so a test's requests are only the ones it causes.
+  if (!prefetch) await page.addInitScript(() => Object.defineProperty(Navigator.prototype, 'connection', { configurable: true, get: () => ({ saveData: true }) }));
   const requests = [];
   const held = new Map();
   const failures = new Set();

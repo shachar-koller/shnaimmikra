@@ -1,4 +1,5 @@
 import { test, expect } from '@playwright/test';
+import { chooseTheme } from './fixtures.js';
 import { readFile } from 'node:fs/promises';
 const key = 'shnaim-mikra-v1';
 
@@ -11,7 +12,7 @@ test.beforeEach(async ({ page }) => {
 test('automatic appearance uses chosen themes, responds to device changes, and restores manual theme', async ({ page }) => {
   await page.emulateMedia({ colorScheme: 'light' });
   await page.locator('#settings').click();
-  await page.locator('[data-theme-choice="forest"]').click();
+  await chooseTheme(page, 'forest');
   await page.getByRole('switch', { name: 'Follow device appearance' }).check();
   await page.getByRole('combobox', { name: 'Light theme', exact: true }).selectOption('parchment');
   await page.getByRole('combobox', { name: 'Dark theme', exact: true }).selectOption('midnight');

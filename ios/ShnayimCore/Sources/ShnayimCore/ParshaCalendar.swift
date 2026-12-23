@@ -114,6 +114,14 @@ public func currentParsha(_ rows: [ParshaRow], today: LocalDay = .today()) -> Pa
     rows.first { $0.day >= today } ?? rows[rows.count - 1]
 }
 
+/// Parshiyos whose Shabbos passed unfinished. Someone who starts partway through a cycle
+/// hasn't missed what came before, so it counts from the first parsha with any checks.
+public func catchUpRows(_ rows: [ParshaRow], week: ParshaRow, progress: (String) -> ParshaProgress) -> [ParshaRow] {
+    let passed = rows.filter { $0.day < week.day }
+    guard let first = passed.firstIndex(where: { hasReadingProgress(progress($0.id)) }) else { return [] }
+    return passed[first...].filter { !isComplete(progress($0.id)) }
+}
+
 public func shabbosCountdown(_ target: LocalDay, today: LocalDay = .today()) -> String {
     let days = target.number - today.number
     if days <= 0 { return "Today" }

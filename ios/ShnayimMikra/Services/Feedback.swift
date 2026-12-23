@@ -3,10 +3,9 @@ import ShnayimCore
 import UIKit
 import UserNotifications
 
-/// Weekly reminders as local notifications. The web app exports a calendar file instead;
-/// the days and time are the same synced preferences.
+/// Reminders as local notifications, each saying what's next in that week's parsha. The web app
+/// exports a calendar file instead; the days and time are the same synced preferences.
 enum Reminders {
-    private static let identifiers = (0..<7).map { "weekly-learning-reminder-\($0)" }
 
     enum Permission { case allowed, denied, notAsked }
 
@@ -19,30 +18,27 @@ enum Reminders {
         }
     }
 
-    /// Schedules one repeating notification per chosen weekday. Only asks for permission
-    /// when `ask` is set, which is when the person changed reminders on this device.
-    @discardableResult
-    static func apply(_ preferences: Preferences, ask: Bool) async -> Permission {
+    /// Replaces everything scheduled with `planned`. Only asks for permission when `ask` is set,
+    /// which is when the person changed reminders on this device. Never run two at once.
+    static func apply(_ planned: [PlannedReminder], hour: Int, minute: Int, ask: Bool) async {
         let center = UNUserNotificationCenter.current()
-        center.removePendingNotificationRequests(withIdentifiers: identifiers)
-        guard !preferences.reminderDays.isEmpty else { return await permission() }
-        var current = await permission()
-        if current == .notAsked && ask {
-            let granted = (try? await center.requestAuthorization(options: [.alert, .sound])) ?? false
-            current = granted ? .allowed : .denied
+        // Reminders are this app's only notifications, including ones an older version scheduled.
+        center.removeAllPendingNotificationRequests()
+        guard !planned.isEmpty || ask else { return }
+        if await permission() == .notAsked && ask {
+            _ = try? await center.requestAuthorization(options: [.alert, .sound])
         }
-        guard current == .allowed else { return current }
-        let (hour, minute) = preferences.reminderHourMinute
-        for day in preferences.reminderDays {
+        guard await permission() == .allowed else { return }
+        for reminder in planned {
             let content = UNMutableNotificationContent()
-            content.title = "Shnayim Mikra"
-            content.body = "Time for Shnayim Mikra."
+            content.title = reminder.title
+            content.body = reminder.body
             content.sound = .default
-            // Weekday 1 is Sunday, as day 0 is in the saved preference.
-            let trigger = UNCalendarNotificationTrigger(dateMatching: DateComponents(hour: hour, minute: minute, weekday: day + 1), repeats: true)
-            try? await center.add(UNNotificationRequest(identifier: identifiers[day], content: content, trigger: trigger))
+            let (year, month, day) = reminder.day.components
+            let date = DateComponents(calendar: Calendar(identifier: .gregorian), year: year, month: month, day: day, hour: hour, minute: minute)
+            try? await center.add(UNNotificationRequest(identifier: "learning-reminder-\(reminder.day.number)", content: content,
+                                                        trigger: UNCalendarNotificationTrigger(dateMatching: date, repeats: false)))
         }
-        return current
     }
 }
 

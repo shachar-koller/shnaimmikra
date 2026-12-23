@@ -31,6 +31,11 @@ explicitly choose to keep progress in their browser.
    the Chumash opening mode setting. It adds the nullable `default_reader_mode`
    profile column; existing accounts keep the last-used behavior until they choose
    a mode. Older apps are unaffected.
+8. Run `supabase/migrations/20261223120000_reader_places_and_revisions.sql` before
+   deploying the app that syncs reading places. It adds the `reader_places` table,
+   with the same owner-only policies, and two counters on `profiles` that triggers
+   move with every change to an account's progress or places. The new app asks for
+   these, so syncing fails without them. Older apps are unaffected.
 
 ## 2. Wire the app
 
@@ -76,7 +81,7 @@ Sign-in is Google-only — no other providers are wired.
 
 ## 4. Permissions model (what the SQL enforces)
 
-- RLS **enabled** on both tables; no permissive “true” policies.
+- RLS **enabled** on every table; no permissive “true” policies.
 - `authenticated` role: `SELECT/INSERT/UPDATE/DELETE` **only where
   `auth.uid() = id` (profiles) / `auth.uid() = user_id` (progress)**.
 - `anon` role: **revoked all** — must sign in before any row access.
@@ -96,6 +101,10 @@ Sign-in is Google-only — no other providers are wired.
   account has never saved that setting, so the app uses its default or uploads a
   choice the device already has. The device keeps a copy for offline use. Guests
   have no account, so their settings stay in the browser.
+- Each check of the account reads one `profiles` row. Progress and reading places are
+  downloaded only when their counter there has moved since the last download.
+- Reading places sync per parsha. The latest reading wins by the time it happened,
+  not the time it uploaded; `keep_latest_place` skips older writes.
 - Confirmed reset requests survive network failures and retry on reconnect. See
   [the root README](../README.md) for retry, import, and backup behavior.
 

@@ -97,6 +97,17 @@ const ownerOf = owner => owner || 'guest';
  */
 export function createReaderStore(getStorage = () => localStorage, getSessionStorage = () => sessionStorage) {
   const memory = new Map();
+  function keys(prefix) {
+    const found = new Set([...memory.keys()].filter(key => key.startsWith(prefix)));
+    try {
+      const storage = getStorage();
+      for (let index = 0; index < storage.length; index += 1) {
+        const key = storage.key(index);
+        if (key?.startsWith(prefix)) found.add(key);
+      }
+    } catch { /* Only this page's own places, then. */ }
+    return [...found];
+  }
   function read(key) {
     if (memory.has(key)) return memory.get(key);
     try { return getStorage().getItem(key); } catch { return null; }
@@ -106,15 +117,51 @@ export function createReaderStore(getStorage = () => localStorage, getSessionSto
     try { getStorage().setItem(key, value); return true; } catch { return false; }
   }
   const positionKey = (owner, year, id) => `${POSITION_PREFIX}:${ownerOf(owner)}:${year}:${id}`;
+  // A place is its position, when they were there (`at`), and whether the account still needs it (`unsent`).
+  function place(key) {
+    try {
+      const saved = JSON.parse(read(key));
+      if (!saved || typeof saved !== 'object') return null;
+      return { position: cleanPosition(saved), at: Number.isFinite(saved.at) ? saved.at : 0, unsent: saved.unsent === true };
+    } catch { return null; }
+  }
+  const writePlace = (key, { position, at, unsent }) =>
+    write(key, JSON.stringify({ ...position, at, ...(unsent ? { unsent: true } : {}) }));
   return {
     clearMemory: () => memory.clear(),
     position(owner, year, id) {
-      const saved = read(positionKey(owner, year, id));
-      if (!saved) return startPosition();
-      try { return cleanPosition(JSON.parse(saved)); } catch { return startPosition(); }
+      return place(positionKey(owner, year, id))?.position ?? startPosition();
     },
-    savePosition(owner, year, id, position) {
-      return write(positionKey(owner, year, id), JSON.stringify(position));
+    savePosition(owner, year, id, position, now = Date.now()) {
+      const key = positionKey(owner, year, id);
+      // Always later than the place it moves on from, even if that came from a device whose clock is ahead.
+      const at = Math.max(now, (place(key)?.at ?? 0) + 1);
+      return writePlace(key, { position, at, unsent: Boolean(owner) });
+    },
+    /** Places in this account that it hasn't received yet. */
+    unsentPlaces(owner) {
+      const prefix = `${POSITION_PREFIX}:${ownerOf(owner)}:`;
+      return keys(prefix).flatMap(key => {
+        const match = /^(\d{4}):(.+)$/.exec(key.slice(prefix.length));
+        const saved = match && place(key);
+        return saved?.unsent ? [{ year: Number(match[1]), id: match[2], at: saved.at, position: saved.position }] : [];
+      });
+    },
+    acknowledgePlaces(owner, sent) {
+      for (const { year, id, at } of sent) {
+        const key = positionKey(owner, year, id), saved = place(key);
+        // They may have read on while it was sending.
+        if (saved?.unsent && saved.at === at) writePlace(key, { ...saved, unsent: false });
+      }
+    },
+    /** Takes the account's places that are later than this device's. Returns the ones that moved. */
+    acceptPlaces(owner, places) {
+      return places.filter(({ year, id, at, position }) => {
+        const key = positionKey(owner, year, id);
+        if (at <= (place(key)?.at ?? 0)) return false;
+        writePlace(key, { position: cleanPosition(position), at, unsent: false });
+        return true;
+      });
     },
     mode(owner) {
       const saved = read(`${MODE_PREFIX}:${ownerOf(owner)}`);
