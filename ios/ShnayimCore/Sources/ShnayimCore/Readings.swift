@@ -4,8 +4,19 @@ public enum Reading: String, CaseIterable, Sendable, Codable {
     case mikra1, mikra2, onkelos, rashi
 
     public var isCommentary: Bool { self == .onkelos || self == .rashi }
-    /// The other commentary. Only meaningful for Onkelos and Rashi.
-    public var other: Reading { self == .rashi ? .onkelos : .rashi }
+}
+
+/// What a parsha is learned with. Both means reading both; either one still finishes the parsha.
+public enum CommentaryChoice: String, CaseIterable, Sendable, Codable {
+    case onkelos, rashi, both
+
+    public var commentaries: [Reading] {
+        switch self {
+        case .onkelos: [.onkelos]
+        case .rashi: [.rashi]
+        case .both: [.onkelos, .rashi]
+        }
+    }
 }
 
 /// Checked fields only. An unchecked field is absent.
@@ -32,9 +43,8 @@ public func readingCount(_ progress: ParshaProgress?, _ reading: Reading) -> Int
 public func readingComplete(_ progress: ParshaProgress?, _ reading: Reading) -> Bool {
     readingCount(progress, reading) == aliyahCount
 }
-public func aliyahSteps(_ progress: ParshaProgress?) -> Int {
-    readingCount(progress, .mikra1) + readingCount(progress, .mikra2)
-        + max(readingCount(progress, .onkelos), readingCount(progress, .rashi))
+public func aliyahSteps(_ progress: ParshaProgress?, _ commentary: Reading) -> Int {
+    [.mikra1, .mikra2, commentary].reduce(0) { $0 + readingCount(progress, $1) }
 }
 
 /// Completed readings out of three. Either commentary completes the third.
@@ -44,23 +54,29 @@ public func steps(_ progress: ParshaProgress?) -> Int {
 }
 public func isComplete(_ progress: ParshaProgress?) -> Bool { steps(progress) == 3 }
 
-/// A parsha uses one commentary or the other. Its checks decide, and only an empty or tied
-/// parsha follows the fallback, so the choice syncs along with the checks.
-public func chosenCommentary(_ progress: ParshaProgress?, fallback: Reading = .onkelos) -> Reading {
+/// Someone's own pick for a parsha wins. Without one its checks decide, then the default.
+public func commentaryChoice(_ progress: ParshaProgress?, picked: CommentaryChoice?, fallback: CommentaryChoice = .onkelos) -> CommentaryChoice {
+    if let picked { return picked }
     let onkelos = readingCount(progress, .onkelos), rashi = readingCount(progress, .rashi)
     return rashi > onkelos ? .rashi : onkelos > rashi ? .onkelos : fallback
 }
 
-/// Swapping rather than moving keeps a hidden set from an old or conflicting edit,
-/// and switching back restores exactly what was there.
-public func commentarySwapPatch(_ progress: ParshaProgress?, from: Reading, to: Reading) -> [String: Bool] {
-    let source = readingChecks(progress, from), target = readingChecks(progress, to)
-    var patch: [String: Bool] = [:]
-    for index in 0..<aliyahCount where source[index] != target[index] {
-        patch[aliyahField(to, index)] = source[index]
-        patch[aliyahField(from, index)] = target[index]
+/// The one commentary that counts toward finishing a parsha: all seven aliyos must be in the same one.
+/// A finished one always counts, so changing the choice later never reopens a parsha.
+public func countedCommentary(_ progress: ParshaProgress?, _ choice: CommentaryChoice) -> Reading {
+    let finished = commentaries.filter { readingComplete(progress, $0) }
+    if finished.count == 1 { return finished[0] }
+    switch choice {
+    case .onkelos: return .onkelos
+    case .rashi: return .rashi
+    case .both: return readingCount(progress, .rashi) > readingCount(progress, .onkelos) ? .rashi : .onkelos
     }
-    return patch
+}
+
+/// The commentaries a parsha's checklist lists: the chosen ones, and the one that finished it.
+public func listedCommentaries(_ progress: ParshaProgress?, _ choice: CommentaryChoice) -> [Reading] {
+    let counted = countedCommentary(progress, choice)
+    return commentaries.filter { choice.commentaries.contains($0) || $0 == counted }
 }
 
 public func hasReadingProgress(_ progress: ParshaProgress?) -> Bool {

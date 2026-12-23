@@ -9,12 +9,12 @@ export function createCloudAdapter(client) {
   async function pullPlaces(userId) {
     // Newest first, so a limit could only ever drop parshiyos from years ago.
     const { data, error } = await client.from('reader_places')
-      .select('year, parsha_id, aliyah, ref, part, at_end')
+      .select('year, parsha_id, aliyah, ref, part, at_end, commentary')
       .eq('user_id', userId).order('read_at_ms', { ascending: false }).limit(1000);
     if (error) throw error;
     return data.map(row => ({
       year: row.year, id: row.parsha_id,
-      position: { aliyah: row.aliyah, ref: row.ref, part: row.part, end: row.at_end },
+      position: { aliyah: row.aliyah, ref: row.ref, part: row.part, end: row.at_end }, commentary: row.commentary,
     }));
   }
   async function pullAllProgress(userId) {
@@ -52,11 +52,18 @@ export function createCloudAdapter(client) {
     },
     async writePlaces(userId, places) {
       const now = Date.now();
-      const { error } = await client.from('reader_places').upsert(places.map(({ year, id, at, position }) => ({
-        user_id: userId, year, parsha_id: id, age_ms: Math.max(0, now - at),
-        aliyah: position.aliyah, ref: position.ref, part: position.part, at_end: position.end,
-      })), { onConflict: 'user_id,year,parsha_id' });
-      if (error) throw error;
+      // Only a commentary picked here is sent, so reading on doesn't undo one picked on another device.
+      // A batch writes the same columns for every row, so the two kinds go separately.
+      for (const picked of [false, true]) {
+        const rows = places.filter(place => Boolean(place.picked) === picked).map(({ year, id, at, position, commentary }) => ({
+          user_id: userId, year, parsha_id: id, age_ms: Math.max(0, now - at),
+          aliyah: position.aliyah, ref: position.ref, part: position.part, at_end: position.end,
+          ...(picked ? { commentary: commentary ?? null } : {}),
+        }));
+        if (!rows.length) continue;
+        const { error } = await client.from('reader_places').upsert(rows, { onConflict: 'user_id,year,parsha_id' });
+        if (error) throw error;
+      }
     },
     async writeProgress(userId, key, patch) {
       const sep = key.indexOf(':');

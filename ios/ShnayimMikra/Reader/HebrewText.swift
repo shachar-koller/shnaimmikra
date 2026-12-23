@@ -6,6 +6,8 @@ private typealias SwiftUIKeys = AttributeScopes.SwiftUIAttributes
 /// Turns a verse's parts into styled text, as the web reader's tx-* classes do.
 enum HebrewText {
     static let size: CGFloat = 24
+    /// No cantillation to clear, and far more of it, so Rashi is set smaller.
+    static let rashiSize: CGFloat = 20
 
     static func inline(_ parts: [TextPart], palette: Palette, size: CGFloat = HebrewText.size) -> AttributedString {
         var result = AttributedString()
@@ -18,7 +20,7 @@ enum HebrewText {
                 switch format {
                 case .big: piece = run(text, size: size * 1.35)
                 case .small: piece = run(text, size: size * 0.8)
-                case .bold: piece = run(text, size: size); piece[SwiftUIKeys.FontAttribute.self] = ReaderFont.hebrew(size).bold()
+                case .bold: piece = run(text, size: size); piece[SwiftUIKeys.FontAttribute.self] = ReaderFont.hebrewBold(size)
                 case .ketiv, .note:
                     piece = run(text, size: size * 0.72)
                     piece[SwiftUIKeys.ForegroundColorAttribute.self] = palette.muted

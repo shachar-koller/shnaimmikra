@@ -51,7 +51,7 @@ final class ReaderController {
         self.app = app
         store = app.places
         let base = Bundle.main.resourceURL ?? Bundle.main.bundleURL
-        textDirectory = base.appendingPathComponent("chumash/v1", isDirectory: true)
+        textDirectory = base.appendingPathComponent("chumash/v2", isDirectory: true)
         library = TextLibrary(directory: textDirectory)
     }
 
@@ -63,6 +63,8 @@ final class ReaderController {
     }
     var position: ReaderPosition { location?.position ?? .start() }
     var progress: ParshaProgress { location.map { app.state($0.id) } ?? [:] }
+    /// Which commentaries show between the two readings of Mikra.
+    var choice: CommentaryChoice { location.map { app.choiceOf($0.id) } ?? app.data.commentary }
     var name: String { location.map { titleName([$0.id], app.naming) } ?? "" }
     func aliyahName(_ index: Int? = nil) -> String { aliyahNames[index ?? position.aliyah] }
 
@@ -128,7 +130,10 @@ final class ReaderController {
     func placesMoved(_ moved: [SavedPlace]) {
         guard let current = location, !dirty,
               let place = moved.first(where: { $0.year == current.year && $0.id == current.id }) else { return }
-        location?.position = parsha.map { resolvePosition($0, place.position) } ?? place.position
+        // It may only have been the choice of commentary, which the view follows by itself.
+        let next = parsha.map { resolvePosition($0, place.position) } ?? place.position
+        guard next != current.position else { return }
+        location?.position = next
         scrollRequest += 1
     }
 
@@ -210,6 +215,15 @@ final class ReaderController {
         scrollRequest += 1
     }
 
+    /// Keeps the pasuk. Changing what's shown never changes what's marked.
+    func chooseCommentary(_ next: CommentaryChoice) {
+        guard next != choice, let location else { return }
+        flush()
+        app.pickCommentary(location.id, next)
+        saveNote = ""
+        scrollRequest += 1
+    }
+
     func chooseParsha(_ id: String) {
         app.select(id)
     }
@@ -244,7 +258,7 @@ final class ReaderController {
     /// Once this aliyah's marks are in, moving on is the obvious next step.
     var marksDone: Bool {
         let index = position.aliyah
-        let patch = mode == .classic ? mikraPatch(.mikra1, index).merging(mikraPatch(.mikra2, index)) { $1 } : aliyahCompletionPatch(index)
+        let patch = mode == .classic ? mikraPatch(.mikra1, index).merging(mikraPatch(.mikra2, index)) { $1 } : aliyahCompletionPatch(index, choice)
         return isMarked(progress, patch)
     }
 
@@ -258,10 +272,27 @@ final class ReaderController {
         return "\(aliyah) · Pasuk \(number) of \(total)"
     }
 
+    /// Beside the commentary menu there is only room for this. The strip above shows the aliyah.
+    var shortLocationText: String {
+        guard let parsha else { return "" }
+        if position.end && mode == .cards { return "End" }
+        let (number, total) = pasukLocation(parsha, position)
+        return "\(number) of \(total)"
+    }
+
+    func partLabel(_ part: PasukPart) -> String {
+        switch part {
+        case .first: app.readingLabel(.mikra1)
+        case .targum: "Targum Onkelos"
+        case .rashi: app.readingLabel(.rashi)
+        case .second: app.readingLabel(.mikra2)
+        }
+    }
+
     var readingProgress: (value: Int, total: Int, description: String)? {
         guard let parsha else { return nil }
-        let (value, total) = parshaReadingProgress(parsha, position, mode: mode)
-        let part = mode == .classic ? "Mikra" : position.part.label
+        let (value, total) = parshaReadingProgress(parsha, position, mode: mode, choice: choice)
+        let part = mode == .classic ? "Mikra" : partLabel(shownPart(position.part, choice))
         return (value, total, "\(value) of \(total) readings in \(name) · \(position.end ? "End of \(aliyahName())" : part)")
     }
 

@@ -49,8 +49,7 @@ struct SettingsView: View {
 
                 Section("Learning") {
                     Picker("After Mikra", selection: binding(app.data.commentary) { app.saveSettings(["commentary": .string($0.rawValue)]) }) {
-                        Text(app.readingLabel(.onkelos)).tag(Reading.onkelos)
-                        Text(app.readingLabel(.rashi)).tag(Reading.rashi)
+                        ForEach(CommentaryChoice.allCases, id: \.self) { Text(app.data.choiceLabel($0)).tag($0) }
                     }
                     HStack {
                         Text("Peirush")
@@ -157,7 +156,8 @@ struct SettingsView: View {
             do { try await app.refresh() } catch { cached = true }
             guard app.owner == owner else { app.statusMessage = "Could not export progress. Please try again."; return }
             let data = app.data, now = Date()
-            let content = json ? createBackup(data, now: now) : progressText(data, name: { fixName($0, data.preferences.naming) }, now: now)
+            let content = json ? createBackup(data, now: now) : progressText(data, name: { fixName($0, data.preferences.naming) }, now: now,
+                                                                                picked: { app.pickedCommentary($1, year: $0) })
             let day = ISO8601DateFormatter.string(from: now, timeZone: .current, formatOptions: [.withFullDate])
             let url = FileManager.default.temporaryDirectory.appendingPathComponent("shnayim-mikra-progress-\(day).\(json ? "json" : "txt")")
             do {

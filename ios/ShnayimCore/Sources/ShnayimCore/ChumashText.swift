@@ -1,6 +1,6 @@
 import Foundation
 
-// Ported from src/chumash-text.js. The app ships every parsha's text (public/chumash/v1),
+// Ported from src/chumash-text.js. The app ships every parsha's text (public/chumash/v2),
 // so reading needs no network at all.
 
 public enum TextFormat: String, Sendable { case big, small, bold, ketiv, qere, note }
@@ -20,6 +20,8 @@ public struct Verse: Identifiable, Equatable, Sendable {
     public let verse: Int
     public let torah: [TextPart]?
     public let onkelos: [TextPart]?
+    /// Rashi's comments, each on its own. Nil where he has none.
+    public let rashi: [[TextPart]]?
     public var id: String { ref }
 }
 
@@ -84,14 +86,25 @@ private func verseMap(_ entries: JSONValue?) -> [String: [TextPart]] {
     return verses
 }
 
-/// Pairs Torah and Onkelos by reference, never by position. A verse missing from
-/// either side stays nil, so a view can say so instead of showing the wrong text.
+private func commentMap(_ entries: JSONValue?) -> [String: [[TextPart]]] {
+    var verses: [String: [[TextPart]]] = [:]
+    for entry in entries?.array ?? [] {
+        guard let pair = entry.array, pair.count > 1, let ref = pair[0].string, parseRef(ref) != nil else { continue }
+        let comments = (pair[1].array ?? []).compactMap(cleanVerse)
+        if !comments.isEmpty { verses[ref] = comments }
+    }
+    return verses
+}
+
+/// Pairs Torah, Onkelos and Rashi by reference, never by position. A verse missing from
+/// any of them stays nil, so a view can say so instead of showing the wrong text.
 public func resolveParsha(_ data: Data, id: String) throws -> ParshaText {
     let raw = try JSON.parse(data)
-    guard raw["format"] == JSONValue(1), raw["id"]?.string == id, let ranges = raw["aliyot"]?.array, ranges.count == aliyahCount else {
+    guard raw["format"] == JSONValue(2), raw["id"]?.string == id, raw["rashi"]?.array != nil,
+           let ranges = raw["aliyot"]?.array, ranges.count == aliyahCount else {
         throw TextError(message: "Unexpected text for \(id)")
     }
-    let torah = verseMap(raw["torah"]), onkelos = verseMap(raw["onkelos"])
+    let torah = verseMap(raw["torah"]), onkelos = verseMap(raw["onkelos"]), rashi = commentMap(raw["rashi"])
     let counts = raw["verseCounts"]?.object ?? [:]
     let invalid = TextError(message: "Bad aliyah range")
     let aliyot = try ranges.enumerated().map { index, range -> AliyahText in
@@ -102,7 +115,7 @@ public func resolveParsha(_ data: Data, id: String) throws -> ParshaText {
         while true {
             guard let count = counts[String(chapter)]?.integer, verse <= count, verses.count <= 500 else { throw invalid }
             let ref = "\(chapter):\(verse)"
-            verses.append(Verse(ref: ref, chapter: chapter, verse: verse, torah: torah[ref], onkelos: onkelos[ref]))
+            verses.append(Verse(ref: ref, chapter: chapter, verse: verse, torah: torah[ref], onkelos: onkelos[ref], rashi: rashi[ref]))
             if chapter == last.0 && verse == last.1 { break }
             if verse == count { chapter += 1; verse = 1 } else { verse += 1 }
         }

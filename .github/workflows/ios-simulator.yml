@@ -115,6 +115,8 @@ jobs:
           shot 03-chumash-flow "${G[@]}" -debugTab chumash -shnaim-mikra-reader-mode:guest flow
           shot 04-chumash-cards "${G[@]}" -debugTab chumash -shnaim-mikra-reader-mode:guest cards
           shot 05-chumash-classic "${G[@]}" -debugTab chumash -shnaim-mikra-reader-mode:guest classic
+          shot 05b-chumash-rashi-flow "${G[@]}" -debugTab chumash -debugCommentary both -shnaim-mikra-reader-mode:guest flow
+          shot 05c-chumash-rashi-cards "${G[@]}" -debugTab chumash -debugCommentary rashi -shnaim-mikra-reader-mode:guest cards
           shot 06-settings "${G[@]}" -debugTab settings
           shot 07-account "${G[@]}" -debugTab account
           shot 08-tracker-midnight -shnaim-mikra-guest-choice YES -debugTheme midnight

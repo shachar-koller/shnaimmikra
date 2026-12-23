@@ -60,6 +60,21 @@ select pg_temp.expect(6, 4, 'The newest reading wins');
 select pg_temp.upload(5, '9:8', 60000);
 select pg_temp.expect(6, 4, 'A repeated upload must not replace a later reading');
 
+-- A pick travels with the place, and reading on without one keeps it.
+update public.reader_places set part = 'rashi', commentary = 'both', age_ms = 0;
+select pg_temp.upload(6, '11:2', 0);
+do $$ begin
+  if (select commentary from public.reader_places) is distinct from 'both' then
+    raise exception 'Reading on must keep the commentary picked for the parsha';
+  end if;
+  begin
+    update public.reader_places set commentary = 'other', age_ms = 0;
+    raise exception 'An unknown commentary was accepted';
+  exception when check_violation then null;
+  end;
+end $$;
+update public.profiles set commentary = 'both';
+
 select set_config('request.jwt.claim.sub', 'bbbbbbbb-2020-4020-8020-bbbbbbbbbbbb', true);
 do $$ begin
   if exists (select from public.reader_places) then raise exception 'Another account can read places'; end if;

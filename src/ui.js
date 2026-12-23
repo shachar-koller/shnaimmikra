@@ -16,8 +16,8 @@ import { REMINDER_DAYS, reminderCalendar } from './reminders.js';
 import { themes } from './storage.js';
 import { createBackup, parseBackup, backupSummary, MAX_BACKUP_BYTES } from './backup.js';
 import { sefarimFor, seferOf, fixName as formatName, titleName as formatTitle, heroName as formatHero, hebrewName } from './names.js';
-import { peirushName, progressText } from './progress.js';
-import { ALIYAH_NAMES, COMMENTARIES, chosenCommentary, commentarySwapPatch, otherCommentary, readingChecks, readingCount, readingComplete, aliyahField, aliyahSteps, wholeReadingPatch } from './readings.js';
+import { isRashi, peirushName, progressText } from './progress.js';
+import { ALIYAH_NAMES, COMMENTARIES, COMMENTARY_CHOICES, commentariesIn, commentaryChoice, countedCommentary, hasReadingProgress, listedCommentaries, readingChecks, readingCount, readingComplete, aliyahField, aliyahSteps, wholeReadingPatch } from './readings.js';
 import { morph, morphElement } from './morph.js';
 import { applyGlass } from './glass.js';
 import { slideIn, pop, glide, followPointer, haptic, celebrate, reducedMotion } from './motion.js';
@@ -64,7 +64,6 @@ let year = cycleYear(new Date(), data.israel);
 let chosen = null;   // selected parsha id, or null = current week
 let activeSefer = null; // selected sefer index (0-4), or null = follow chosen/weekly sefer
 const expandedReadings = new Map();
-const commentaryPicks = new Map();
 let completedFeedback = null, bulkReading = null;
 let tab = 'tracker', trackerScroll = 0;
 let catchUpOpen = false; // Whether every parsha to catch up on is listed, not just the first few.
@@ -73,6 +72,7 @@ const cycleLabel = cycle => `${cycle}–${String(cycle + 1).slice(2)}`;
 const titleName = names => formatTitle(names, data.naming);
 const heroName = names => formatHero(names, data.naming);
 const readingLabel = reading => ({ mikra1: 'Mikra I', mikra2: 'Mikra II', onkelos: 'Targum', rashi: peirushName(data.peirushName) }[reading]);
+const choiceLabel = choice => choice === 'both' ? 'Both' : readingLabel(choice);
 const reader = createReader({
   escapeHtml, readingLabel,
   data: () => data,
@@ -85,6 +85,10 @@ const reader = createReader({
   places: session.places,
   placeSaved: () => session.placeSaved(),
   commentaryOf: id => commentaryOf(id),
+  choiceOf: id => choiceOf(id),
+  choiceLabel: choice => choiceLabel(choice),
+  hasRashi: () => isRashi(data.peirushName),
+  pickCommentary: (id, choice) => pickCommentary(id, choice),
   select(id) { chosen = id; activeSefer = seferOf(id); completedFeedback = null; },
   render: () => render(),
   refresh: () => refreshUnlessDialogOpen(),
@@ -97,25 +101,15 @@ function resumeReader() {
   year = saved.year; chosen = saved.id; activeSefer = seferOf(saved.id);
   tab = 'chumash';
 }
-const pickKey = id => `commentary-pick:${viewKey(id)}`;
-// Covers a parsha switched before anything is checked. Once there are checks, they decide.
-function pickedCommentary(id) {
-  let saved;
-  try { saved = localStorage.getItem(pickKey(id)); } catch { /* Falls back to this page's memory. */ }
-  return COMMENTARIES.includes(saved) ? saved : commentaryPicks.get(pickKey(id));
+const pickedCommentary = (id, cycle = year) => session.places.commentary(user?.id || null, cycle, id);
+function pickCommentary(id, choice) {
+  session.places.saveCommentary(user?.id || null, year, id, choice);
+  session.pickSaved();
 }
-function pickCommentary(id, commentary) {
-  commentaryPicks.set(pickKey(id), commentary);
-  try { localStorage.setItem(pickKey(id), commentary); } catch { /* Optional; lasts until reload. */ }
-}
-function clearCommentaryPicks() {
-  const prefix = `commentary-pick:${user?.id || 'guest'}:`;
-  for (const key of commentaryPicks.keys()) if (key.startsWith(prefix)) commentaryPicks.delete(key);
-  try {
-    for (const key of Object.keys(localStorage)) if (key.startsWith(prefix)) localStorage.removeItem(key);
-  } catch { /* Nothing was saved. */ }
-}
-const commentaryOf = id => chosenCommentary(state(id), pickedCommentary(id) || data.commentary);
+/** What this parsha is learned with: Targum, the peirush, or both. */
+const choiceOf = id => commentaryChoice(state(id), pickedCommentary(id), data.commentary);
+/** The one commentary that counts toward finishing it. */
+const commentaryOf = id => countedCommentary(state(id), choiceOf(id));
 
 function readingDetail(id) {
   const progress = state(id);
@@ -146,8 +140,12 @@ function save() {
   catch { /* The storage warning stays visible; no unsaved write is sent. */ }
 }
 function setProgress(id, patch) {
+  // With both by default, checking off one would look like a choice of that one alone.
+  const both = choiceOf(id) === 'both' && COMMENTARIES.some(commentary =>
+    Object.keys(patch).some(field => field.startsWith(commentary)));
   try {
     data = session.reading(`${year}:${id}`, patch);
+    if (both && !pickedCommentary(id)) pickCommentary(id, 'both');
     dismissUndo(); // It would now take back something newer.
     return true;
   } catch { announce('Progress could not be saved. Check browser storage.'); return false; }
@@ -235,7 +233,8 @@ function readingRow(reading, item, progress, expanded) {
   const name = escapeHtml(titleName(item.names));
   const checks = readingChecks(progress, reading);
   const switcher = COMMENTARIES.includes(reading)
-    ? `<button type="button" id="switch-commentary" class="text-action switch-commentary">Switch to ${escapeHtml(readingLabel(otherCommentary(reading)))} for this parsha</button>`
+    ? `<div class="commentary-choice" role="group" aria-label="After Mikra, for this parsha"><span aria-hidden="true">For this parsha</span><span class="commentary-options">${COMMENTARY_CHOICES.map(choice =>
+      `<button type="button" id="choice-${reading}-${choice}" class="commentary-option" data-choice="${reading}:${choice}" aria-pressed="${choice === choiceOf(item.id)}">${escapeHtml(choiceLabel(choice))}</button>`).join('')}</span></div>`
     : '';
   const heading = `<span class="rlabel"><span class="reading-name">${label}</span><span class="reading-meta"><span class="beads" aria-hidden="true">${checks.map((on, index) => `<i class="${on ? 'on' : ''}" style="--i:${index}"></i>`).join('')}</span><span class="reading-count">${status}</span></span></span>`;
   return `<li class="reading-block${open ? ' open' : ''}${count === 7 ? ' complete' : ''}${bulkReading === reading ? ' bulk' : ''}" data-key="block-${reading}">
@@ -271,7 +270,7 @@ function catchUpCard(rows, item) {
     <h2>${rows.length} to catch up</h2>
     <ul>${shown.map(row => {
       const p = state(row.id), count = steps(p);
-      const status = count ? `${count}/3` : aliyahSteps(p) ? 'Started' : '';
+      const status = count ? `${count}/3` : hasReadingProgress(p) ? 'Started' : '';
       return `<li><button type="button" class="catch-up-parsha" id="catch-up-${row.id.replace(/[^a-z]+/gi, '-')}" data-catch-up="${escapeHtml(row.id)}" aria-pressed="${row.id === item.id}"><span${data.naming === 'hebrew' ? ' lang="he" dir="rtl"' : ''}>${titleName(row.names)}</span>${status ? `<small>${status}</small>` : ''}</button></li>`;
     }).join('')}${hidden > 0 ? `<li><button type="button" class="text-action" id="catch-up-more" aria-expanded="${catchUpOpen}">${catchUpOpen ? 'Show fewer' : `${hidden} more`}</button></li>` : ''}</ul>
   </section>`;
@@ -363,7 +362,7 @@ function render({ checksOnly = false } = {}) {
     const isCur = inThisCycle && weeklyRows.some(w => w.id === r.id);
     const isSel = r.id === item.id;
     const numSteps = steps(s);
-    const fraction = aliyahSteps(s) / 21;
+    const fraction = aliyahSteps(s, commentaryOf(r.id)) / 21;
     const isPartial = fraction > 0 && !isDone;
     const st = isDone ? 'Completed' : isPartial ? `${numSteps} of 3 done, ${readingDetail(r.id) || 'In progress'}` : 'Not started';
     return `<button type="button" class="parsharow${isDone ? ' done' : ''}${isCur ? ' current' : ''}${isSel ? ' selected' : ''}" data-parsha="${r.id}" aria-label="${titleName(r.names)}, ${escapeHtml(st)}${isCur ? ', current parsha' : ''}${isSel ? ', selected' : ''}" aria-pressed="${isSel}" ${isCur ? 'aria-current="true"' : ''}>
@@ -373,7 +372,7 @@ function render({ checksOnly = false } = {}) {
         <span class="statusring ${isDone ? 'complete' : isPartial ? 'partial' : 'empty'}" style="--progress:${fraction * 100}%" aria-hidden="true">${isDone ? check : ''}</span>
       </button>`;
   };
-  const readings = ['mikra1', 'mikra2', commentary];
+  const readings = ['mikra1', 'mikra2', ...listedCommentaries(p, choiceOf(item.id))];
   const pieces = {
     '.reading-card-heading': heading, '.parsha-meter': () => parshaMeter(p, commentary),
     ...Object.fromEntries(readings.map(reading => [`[data-key="block-${reading}"]`, () => readingRow(reading, item, p, expanded)])),
@@ -393,7 +392,7 @@ function render({ checksOnly = false } = {}) {
 
   // It comes and goes and holds buttons to wire, so a change to it takes a full render.
   const catchUpMarkup = catchUp.length ? catchUpCard(catchUp, item) : '';
-  const drawing = `${key}:${viewSefer}:${new Date().toDateString()}`;
+  const drawing = `${key}:${readings}:${viewSefer}:${new Date().toDateString()}`;
   if (checksOnly && storageOK && drawnFor === drawing && drawnCatchUp === catchUpMarkup && Object.keys(pieces).every(selector => document.querySelector(selector)) && !document.querySelector('footer .warn')) {
     document.querySelector('#reading').classList.toggle('celebrate', celebrating);
     for (const [selector, markup] of Object.entries(pieces)) {
@@ -639,7 +638,6 @@ function wire(rows, item) {
       announce('Progress could not be saved. Check browser storage.');
       return;
     }
-    if (COMMENTARIES.includes(reading)) pickCommentary(item.id, reading);
     const undoHint = !bulk ? '' : offerUndo(item.id, previous, patch, `${readingLabel(reading)} ${readingComplete(state(item.id), reading) ? 'marked' : 'cleared'}`, `#${focusId}`);
     completedFeedback = !wasComplete && complete(state(item.id)) ? viewKey(item.id) : null;
     bulkReading = bulk ? reading : null;
@@ -678,20 +676,19 @@ function wire(rows, item) {
     const index = Number(value);
     updateReading(reading, { [aliyahField(reading, index)]: !readingChecks(state(item.id), reading)[index] }, button.id);
   });
-  const switchCommentary = document.querySelector('#switch-commentary');
-  if (switchCommentary) switchCommentary.onclick = () => {
-    const current = commentaryOf(item.id), next = otherCommentary(current);
-    pickCommentary(item.id, next);
-    if (!setProgress(item.id, commentarySwapPatch(state(item.id), current, next))) {
-      pickCommentary(item.id, current);
-      return;
-    }
-    const expanded = expandedReadings.get(viewKey(item.id));
-    if (expanded.delete(current)) expanded.add(next);
+  document.querySelectorAll('[data-choice]').forEach(button => button.onclick = () => {
+    const [from, choice] = button.dataset.choice.split(':');
+    if (choice === choiceOf(item.id)) return;
+    // Only what is listed changes. The checks stay with the commentary they were made for.
+    pickCommentary(item.id, choice);
+    const expanded = expandedReadings.get(viewKey(item.id)), listed = listedCommentaries(state(item.id), choice);
+    const open = listed.includes(from) ? from : commentariesIn(choice)[0];
+    expanded.delete(from);
+    expanded.add(open);
     render();
-    document.querySelector('#switch-commentary')?.focus({ preventScroll: true });
-    announce(`Using ${readingLabel(next)} for ${titleName(item.names)}.`);
-  };
+    document.querySelector(`#choice-${open}-${choice}`)?.focus({ preventScroll: true });
+    announce(`Using ${choice === 'both' ? `${readingLabel('onkelos')} and ${readingLabel('rashi')}` : readingLabel(choice)} for ${titleName(item.names)}.`);
+  });
 }
 
 function avatarInitial() {
@@ -877,7 +874,7 @@ function settingsPanel() {
     <section class="settings-section" aria-label="Learning">
     <div class="settings-group">
     <label class="setting-row">After Mikra
-      <select id="default-commentary"><option value="onkelos">${readingLabel('onkelos')}</option><option value="rashi">${escapeHtml(readingLabel('rashi'))}</option></select>
+      <select id="default-commentary"><option value="onkelos">${readingLabel('onkelos')}</option><option value="rashi">${escapeHtml(readingLabel('rashi'))}</option><option value="both">Both</option></select>
     </label>
     <label class="setting-row">Peirush
       <input id="peirush-name" type="text" maxlength="80" placeholder="Rashi" autocomplete="off" dir="auto">
@@ -1078,7 +1075,7 @@ function exportProgress(json = false) {
     if ((session.snapshot().user?.id || null) !== owner) throw new Error('Account changed');
     const exported = session.snapshot().data;
     const now = new Date();
-    download(json ? createBackup(exported, now) : progressText(exported, id => formatName(id, exported.naming), now),
+    download(json ? createBackup(exported, now) : progressText(exported, id => formatName(id, exported.naming), now, (cycle, id) => pickedCommentary(id, cycle)),
       `shnayim-mikra-progress-${now.toISOString().slice(0, 10)}.${json ? 'json' : 'txt'}`,
       json ? 'application/json' : 'text/plain;charset=utf-8');
     document.querySelector('#settings-status').textContent = cached
@@ -1128,7 +1125,8 @@ function confirmDeleteProgress() {
   document.querySelector('#cancel-delete').onclick = () => closeModal();
   document.querySelector('#confirm-delete').onclick = () => runSettingsAction('Deleting progress…', async () => {
     await session.clear();
-    clearCommentaryPicks();
+    session.places.clearCommentaries(user?.id || null);
+    session.pickSaved();
     completedFeedback = null;
     ({ data, storageOK } = session.snapshot());
     document.querySelector('.dialog').removeAttribute('aria-busy');
@@ -1138,7 +1136,10 @@ function confirmDeleteProgress() {
 }
 
 let settled = false; // Whether the last sync that mattered has been announced.
-session.onPlaces(moved => reader.placesMoved(moved));
+session.onPlaces(moved => {
+  reader.placesMoved(moved);
+  if (tab === 'tracker') refreshUnlessDialogOpen(); // The commentary picked for a parsha comes with its place.
+});
 session.subscribe((snapshot, { refresh, accountChanged }) => {
   const previousCalendar = data.israel;
   const previousUser = user;

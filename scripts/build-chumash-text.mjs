@@ -1,4 +1,5 @@
-// Regenerates public/chumash from Sefaria. Run by hand with `npm run build:text`;
+// Regenerates public/chumash's Torah and Targum from Sefaria. Run by hand with `npm run build:text`,
+// which then adds Rashi with build-rashi-text.mjs;
 // neither the app build nor the tests call it, so neither needs the network.
 import { mkdir, rm, writeFile } from 'node:fs/promises';
 import { TEXT_VERSION, textSlug } from '../src/chumash-text.js';
@@ -37,7 +38,7 @@ const plainOf = verse => (typeof verse === 'string' ? [verse] : verse)
   .map(part => typeof part === 'string' ? part : part[1] || '').join('');
 
 const report = { verses: 0, pe: 0, samekh: 0, parshiyos: 0, unmatchedOnkelos: 0, comparison: [] };
-const manifest = { format: 1, version: TEXT_VERSION, retrieved: new Date().toISOString().slice(0, 10), parshiyos: [] };
+const manifest = { format: 2, version: TEXT_VERSION, retrieved: new Date().toISOString().slice(0, 10), parshiyos: [] };
 const files = new Map();
 
 for (const book of BOOKS) {
@@ -85,7 +86,7 @@ for (const book of BOOKS) {
     const chapters = [...new Set(refs.map(ref => ref.split(':')[0]))];
     const pick = source => refs.filter(ref => source.has(ref)).map(ref => [ref, source.get(ref)]);
     const file = {
-      format: 1, id, book, aliyot,
+      format: 2, id, book, aliyot,
       verseCounts: Object.fromEntries(chapters.map(chapter => [chapter, counts[chapter - 1]])),
       torah: pick(torah), onkelos: pick(onkelos),
     };

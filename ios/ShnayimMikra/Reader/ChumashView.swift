@@ -53,7 +53,7 @@ struct ChumashView: View {
                     case .flow:
                         LazyVStack(alignment: .leading, spacing: 10) {
                             ForEach(verses) { verse in
-                                ForEach(PasukPart.allCases, id: \.self) { part in
+                                ForEach(pasukParts(app.reader.choice), id: \.self) { part in
                                     PasukPartView(verse: verse, part: part, showReference: part == .first)
                                         .id("\(verse.ref)|\(part.rawValue)")
                                 }
@@ -96,7 +96,7 @@ struct ChumashView: View {
         case .cards:
             target = nil
         case .flow:
-            target = position.end ? "end" : "\(position.ref ?? verses[0].ref)|\(position.part.rawValue)"
+            target = position.end ? "end" : "\(position.ref ?? verses[0].ref)|\(shownPart(position.part, reader.choice).rawValue)"
         case .classic:
             if position.end { target = "end" }
             else {
@@ -172,10 +172,13 @@ struct ReaderHeader: View {
             .pickerStyle(.segmented)
 
             HStack(spacing: 10) {
-                Text(reader.locationText)
+                if reader.mode != .classic { CommentaryMenu() }
+                Text(reader.mode == .classic ? reader.locationText : reader.shortLocationText)
                     .font(.caption.monospacedDigit())
                     .foregroundStyle(palette.muted)
                     .contentTransition(.numericText())
+                    .fixedSize()
+                    .accessibilityLabel(reader.locationText)
                 if let progress = reader.readingProgress {
                     ProgressView(value: Double(progress.value), total: Double(max(progress.total, 1)))
                         .tint(palette.accent)
@@ -194,6 +197,39 @@ struct ReaderHeader: View {
     }
 }
 
+/// Targum, Rashi or both. The tracker shows the same choice.
+struct CommentaryMenu: View {
+    @Environment(AppModel.self) private var app
+    @Environment(\.palette) private var palette
+
+    var body: some View {
+        let reader = app.reader!
+        Menu {
+            Picker("After Mikra", selection: Binding(get: { reader.choice }, set: { reader.chooseCommentary($0) })) {
+                ForEach(CommentaryChoice.allCases, id: \.self) { Text(app.data.choiceLabel($0)).tag($0) }
+            }
+        } label: {
+            HStack(spacing: 4) {
+                Text(app.data.choiceLabel(reader.choice)).lineLimit(1)
+                Image(systemName: "chevron.down").font(.system(size: 9, weight: .bold)).foregroundStyle(palette.muted)
+            }
+            .font(.caption.weight(.semibold))
+            .foregroundStyle(palette.ink)
+            .padding(.horizontal, 10)
+            .frame(maxWidth: 150, minHeight: 32)
+            .fixedSize(horizontal: true, vertical: false)
+            .background(palette.card, in: Capsule())
+            .overlay(Capsule().strokeBorder(palette.line))
+            // The pill stays slim, but a finger gets the usual height.
+            .padding(.vertical, 6)
+            .contentShape(Rectangle())
+        }
+        .padding(.vertical, -6)
+        .accessibilityLabel("After Mikra")
+        .accessibilityValue(app.data.choiceLabel(reader.choice))
+    }
+}
+
 /// Seven steps: where you are, what's marked, and one tap to get anywhere.
 struct AliyahStrip: View {
     @Environment(AppModel.self) private var app
@@ -202,10 +238,11 @@ struct AliyahStrip: View {
 
     var body: some View {
         let reader = app.reader!
+        let counted = reader.location.map { app.commentaryOf($0.id) } ?? .onkelos
         HStack(spacing: 6) {
             ForEach(0..<aliyahCount, id: \.self) { index in
-                let count = aliyahMarkCount(reader.progress, index)
-                let done = count == shnayimMikraReadings.count
+                let count = aliyahMarkCount(reader.progress, index, counted)
+                let done = count == 3
                 let here = index == reader.aliyah
                 Button {
                     withAnimation(.snappy) { reader.goToAliyah(index) }
@@ -241,7 +278,7 @@ struct AliyahStrip: View {
     }
 }
 
-/// One reading of a pasuk: Mikra I, Targum Onkelos, or Mikra II.
+/// One reading of a pasuk: Mikra I, Targum Onkelos, Rashi, or Mikra II.
 struct PasukPartView: View {
     @Environment(AppModel.self) private var app
     @Environment(\.palette) private var palette
@@ -251,6 +288,8 @@ struct PasukPartView: View {
 
     var body: some View {
         let parts = part == .targum ? verse.onkelos : verse.torah
+        let comments = app.data.peirushIsRashi ? verse.rashi : nil
+        let isCommentary = part == .targum || part == .rashi
         VStack(alignment: .leading, spacing: 6) {
             if showReference {
                 Text(app.reader.pasukReference(verse))
@@ -258,11 +297,20 @@ struct PasukPartView: View {
                     .foregroundStyle(palette.softInk)
                     .environment(\.layoutDirection, app.naming == .hebrew ? .rightToLeft : .leftToRight)
             }
-            Text(part.label.uppercased())
-                .font(.caption2.weight(.semibold))
-                .tracking(0.5)
-                .foregroundStyle(part == .targum ? palette.accent : palette.muted)
-            if let parts {
+            if part != .rashi || comments != nil {
+                Text(app.reader.partLabel(part).uppercased())
+                    .font(.caption2.weight(.semibold))
+                    .tracking(0.5)
+                    .foregroundStyle(isCommentary ? palette.accent : palette.muted)
+            }
+            if part == .rashi {
+                if let comments { RashiText(comments: comments) } else {
+                    // One slim line, so a pasuk without any doesn't slow them down.
+                    Text(app.data.peirushIsRashi ? "No Rashi on this pasuk." : "\(app.readingLabel(.rashi)): use your own sefer.")
+                        .font(.footnote)
+                        .foregroundStyle(palette.muted)
+                }
+            } else if let parts {
                 Text(HebrewText.inline(parts, palette: palette))
                     .foregroundStyle(palette.ink)
                     .lineSpacing(6)
@@ -276,22 +324,44 @@ struct PasukPartView: View {
                     .foregroundStyle(palette.muted)
             }
         }
-        .padding(14)
+        .padding(.horizontal, 14)
+        .padding(.vertical, part == .rashi && comments == nil ? 8 : 14)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(part == .targum ? palette.readingBackground : palette.card,
+        .background(isCommentary ? palette.readingBackground : palette.card,
                     in: RoundedRectangle(cornerRadius: 16, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).strokeBorder(palette.line))
         .padding(.top, showReference ? 8 : 0)
-        .accessibilityElement(children: .combine)
+        // Each comment is read on its own, so a long Rashi isn't one endless element.
+        .accessibilityElement(children: part == .rashi ? .contain : .combine)
+    }
+}
+
+/// Every comment in full, each its own paragraph.
+struct RashiText: View {
+    @Environment(\.palette) private var palette
+    let comments: [[TextPart]]
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            ForEach(Array(comments.enumerated()), id: \.offset) { _, comment in
+                Text(HebrewText.inline(comment, palette: palette, size: HebrewText.rashiSize))
+                    .foregroundStyle(palette.ink)
+                    .lineSpacing(4)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .rightToLeft()
+                    .textSelection(.enabled)
+            }
+        }
     }
 }
 
 /// A whole pasuk, as one card shows it.
 struct PasukGroup: View {
+    @Environment(AppModel.self) private var app
     let verse: Verse
     var body: some View {
         VStack(spacing: 10) {
-            ForEach(PasukPart.allCases, id: \.self) { part in
+            ForEach(pasukParts(app.reader.choice), id: \.self) { part in
                 PasukPartView(verse: verse, part: part, showReference: part == .first)
             }
         }
@@ -348,13 +418,14 @@ struct EndActions: View {
                 }
                 note("Each marks one reading of this aliyah. Tap a marked one to uncheck it.")
             } else {
-                HStack(spacing: 14) {
-                    ForEach(shnayimMikraReadings, id: \.self) { reading in
+                let marked = readings(reader.choice)
+                WrappingRow(spacing: 14) {
+                    ForEach(marked, id: \.self) { reading in
                         let on = progress[aliyahField(reading, index)] == true
                         Button { reader.toggle(reading) } label: {
                             HStack(spacing: 5) {
                                 CheckBox(on: on, size: 18)
-                                Text(app.readingLabel(reading)).font(.footnote).foregroundStyle(palette.ink)
+                                Text(app.readingLabel(reading)).font(.footnote).foregroundStyle(palette.ink).lineLimit(1)
                             }
                             .frame(minHeight: 44)
                         }
@@ -364,14 +435,11 @@ struct EndActions: View {
                         .accessibilityHint(on ? "Unchecks this reading" : "Checks this reading")
                     }
                 }
-                let done = isMarked(progress, aliyahCompletionPatch(index))
+                let done = isMarked(progress, aliyahCompletionPatch(index, reader.choice))
                 MarkButton(done: done, label: done ? "Aliyah complete" : "Mark aliyah complete") {
-                    reader.mark(aliyahCompletionPatch(index), undo: "\(aliyahNames[index]) marked complete")
+                    reader.mark(aliyahCompletionPatch(index, reader.choice), undo: "\(aliyahNames[index]) marked complete")
                 }
-                note("Marks Mikra I, Mikra II and Targum for this aliyah only. Tap one above to check or uncheck it alone.")
-                if app.commentaryOf(reader.location?.id ?? "") == .rashi {
-                    note("Your tracker is showing \(app.readingLabel(.rashi)) for this parsha. Targum marks are saved separately and don’t change that choice.")
-                }
+                note("Marks \(listed(marked.map { app.readingLabel($0) })) for this aliyah only. Tap one above to check or uncheck it alone.")
             }
             if !reader.saveNote.isEmpty {
                 Text(reader.saveNote).font(.footnote).foregroundStyle(palette.warning)
@@ -410,6 +478,38 @@ struct EndActions: View {
     }
 }
 
+/// A row that moves on to another line when it runs out of width, as four checks can on a small phone.
+struct WrappingRow: Layout {
+    var spacing: CGFloat
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let (points, size) = arrange(subviews, width: proposal.width ?? .infinity)
+        _ = points
+        return CGSize(width: proposal.width ?? size.width, height: size.height)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        for (subview, point) in zip(subviews, arrange(subviews, width: bounds.width).points) {
+            subview.place(at: CGPoint(x: bounds.minX + point.x, y: bounds.minY + point.y),
+                          proposal: ProposedViewSize(width: bounds.width, height: nil))
+        }
+    }
+
+    private func arrange(_ subviews: Subviews, width: CGFloat) -> (points: [CGPoint], size: CGSize) {
+        var points: [CGPoint] = [], x: CGFloat = 0, y: CGFloat = 0, row: CGFloat = 0, widest: CGFloat = 0
+        for subview in subviews {
+            let ideal = subview.sizeThatFits(.unspecified)
+            let size = CGSize(width: min(ideal.width, width), height: ideal.height)
+            if x > 0 && x + size.width > width { x = 0; y += row; row = 0 }
+            points.append(CGPoint(x: x, y: y))
+            x += size.width + spacing
+            row = max(row, size.height)
+            widest = max(widest, x - spacing)
+        }
+        return (points, CGSize(width: widest, height: y + row))
+    }
+}
+
 struct MarkButton: View {
     @Environment(\.palette) private var palette
     let done: Bool
@@ -439,7 +539,7 @@ struct ReaderCredit: View {
     @Environment(\.palette) private var palette
 
     var body: some View {
-        Text(LocalizedStringKey("Torah: [Miqra according to the Masorah](https://en.wikisource.org/wiki/User:Dovi/Miqra_according_to_the_Masorah), [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/). Targum Onkelos: Torat Emet, public domain. Both via [Sefaria](https://www.sefaria.org), with layout adapted. Every parsha is included in the app, so reading works offline."))
+        Text(LocalizedStringKey("Torah: [Miqra according to the Masorah](https://en.wikisource.org/wiki/User:Dovi/Miqra_according_to_the_Masorah), [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/). Targum Onkelos: Torat Emet, public domain. Rashi: Rosenbaum and Silbermann, 1929–34, public domain. All via [Sefaria](https://www.sefaria.org), with layout adapted. Every parsha is included in the app, so reading works offline."))
             .font(.caption2)
             .foregroundStyle(palette.muted)
             .tint(palette.softInk)
@@ -468,7 +568,7 @@ struct ParshaPicker: View {
                                         Text(app.titleName(row.names)).foregroundStyle(palette.ink)
                                         Spacer()
                                         if row.id == current { Image(systemName: "checkmark").foregroundStyle(palette.accent) }
-                                        StatusRing(fraction: Double(aliyahSteps(app.state(row.id))) / 21, done: isComplete(app.state(row.id)))
+                                        StatusRing(fraction: Double(aliyahSteps(app.state(row.id), app.commentaryOf(row.id))) / 21, done: isComplete(app.state(row.id)))
                                     }
                                 }
                                 .id(row.id)

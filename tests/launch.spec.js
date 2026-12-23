@@ -125,7 +125,9 @@ test('a check redraws exactly what a full render would', async ({ page }) => {
   const fullRender = () => page.evaluate(() => window.dispatchEvent(new StorageEvent('storage', { key: 'shnaim-mikra-v1' })));
   const steps = ['[data-expand="mikra1"]', '#aliyah-mikra1-0', '#aliyah-mikra1-3', '#aliyah-mikra1-0', '[data-reading="mikra2"]',
     '[data-expand="mikra2"]', '#aliyah-mikra2-6', '[data-reading="onkelos"]', '[data-sefer-tab="3"]', '[data-reading="mikra1"]',
-    '[data-sefer-tab="0"]', '[data-parsha="Noach"]', '[data-reading="mikra1"]', '[data-reading="onkelos"]', '[data-reading="mikra2"]', '[data-expand="onkelos"]', '#switch-commentary', '#aliyah-rashi-2'];
+    '[data-sefer-tab="0"]', '[data-parsha="Noach"]', '[data-reading="mikra1"]', '[data-reading="onkelos"]', '[data-reading="mikra2"]', '[data-expand="onkelos"]', '#choice-onkelos-rashi', '#aliyah-rashi-2',
+    // Clearing the one that finished the parsha also takes its row away.
+    '[data-reading="onkelos"]', '[data-expand="rashi"]'];
   for (const selector of steps) {
     await page.locator(selector).evaluate(element => element.click());
     const partial = (await html()).replace(' bulk"', '"');
