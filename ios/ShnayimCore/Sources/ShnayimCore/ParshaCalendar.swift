@@ -136,12 +136,12 @@ public func shabbosCountdown(_ target: LocalDay, today: LocalDay = .today()) -> 
     return "\(days) days away"
 }
 
+private let monthNames = ["January", "February", "March", "April", "May", "June", "July",
+                          "August", "September", "October", "November", "December"]
+
 public func formatGregorianDate(_ day: LocalDay, withYear: Bool = false) -> String {
-    let formatter = DateFormatter()
-    formatter.locale = Locale(identifier: "en_US_POSIX")
-    formatter.timeZone = TimeZone(identifier: "UTC")
-    formatter.dateFormat = withYear ? "MMMM d, yyyy" : "MMMM d"
-    return formatter.string(from: Date(timeIntervalSince1970: Double(day.number) * 86400))
+    let (year, month, date) = day.components
+    return "\(monthNames[month - 1]) \(date)" + (withYear ? ", \(year)" : "")
 }
 
 public func cycleLabel(_ cycle: Int) -> String { "\(cycle)–\(String(String(cycle + 1).suffix(2)))" }

@@ -584,7 +584,15 @@ export function createReader(app) {
     applyScroll();
   }
 
+  let preloaded = null;
   return {
+    /** Fetches a parsha while nothing else is happening, so opening the reader has it ready. */
+    preload(id) {
+      if (preloaded === id) return;
+      preloaded = id;
+      const idle = globalThis.requestIdleCallback ?? (work => setTimeout(work, 1000));
+      idle(() => { if (preloaded === id) loader.load(id).catch(() => { preloaded = null; }); });
+    },
     panel,
     wire,
     /** Runs after the tab bar's own scroll reset, so the reader's place wins. */

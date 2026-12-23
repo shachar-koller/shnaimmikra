@@ -1,4 +1,4 @@
-import { Locale } from '@hebcal/core';
+import { HEBREW_NAMES } from './calendar-data.js';
 
 // Sefer grouping. Keys are exact Hebcal English names (full id first,
 // so hyphenated names like Lech-Lecha resolve correctly).
@@ -78,7 +78,7 @@ const ASHKENAZI = {
   "Ha'azinu": "Ha'azinu",
   'Vezot Haberakhah': 'Vezos Habrachah',
 };
-const hebrewParshaName = names => names.map(n => Locale.gettext(n, 'he-x-NoNikud').replaceAll('־', ' ')).join('־');
+const hebrewParshaName = names => names.map(n => HEBREW_NAMES[n] ?? n).join('־');
 export const fixName = (n, naming = 'ashkenazi') => naming === 'hebrew' ? hebrewParshaName([n])
   : naming === 'sephardi' ? n.replaceAll('-', ' ')
   : ASHKENAZI[n] || n.split('-').map(part => ASHKENAZI[part] || part).join(' ');
