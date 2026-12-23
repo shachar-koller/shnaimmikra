@@ -6,7 +6,7 @@ export const cloudEnabled = Boolean(SUPABASE_URL && SUPABASE_ANON_KEY);
 export const googleNativeEnabled = Boolean(cloudEnabled && GOOGLE_CLIENT_ID);
 
 // The client's own default, named here so savedUser can read it.
-const SESSION_KEY = cloudEnabled ? `sb-${new URL(SUPABASE_URL).hostname.split('.')[0]}-auth-token` : '';
+export const SESSION_KEY = cloudEnabled ? `sb-${new URL(SUPABASE_URL).hostname.split('.')[0]}-auth-token` : '';
 
 // A stalled request can stay open for minutes, and sync and sign-out wait on them.
 const REQUEST_TIMEOUT_MS = 15000;
@@ -16,18 +16,26 @@ const boundedFetch = (input, init = {}) => fetch(input, {
 
 // Loaded after the first paint: saved progress can be shown and changed without it.
 let client = null;
+const authListeners = [];
 export function getClient() {
-  client ||= import('@supabase/supabase-js').then(({ createClient }) => createClient(SUPABASE_URL, SUPABASE_ANON_KEY, {
-    global: { fetch: boundedFetch },
-    auth: {
-      persistSession: true,
-      autoRefreshToken: true,
-      detectSessionInUrl: true,
-      storageKey: SESSION_KEY,
-    },
-  })).catch(error => { client = null; throw error; });
+  client ||= import('@supabase/supabase-js').then(({ createClient }) => {
+    const created = createClient(SUPABASE_URL, SUPABASE_ANON_KEY, {
+      global: { fetch: boundedFetch },
+      auth: {
+        persistSession: true,
+        autoRefreshToken: true,
+        detectSessionInUrl: true,
+        storageKey: SESSION_KEY,
+      },
+    });
+    created.auth.onAuthStateChange((_event, session) => { for (const listener of authListeners) listener(session); });
+    return created;
+  }).catch(error => { client = null; throw error; });
   return client;
 }
+
+/** Listeners hear from the client whenever it loads, even if the first attempts fail. */
+export function onAuthChange(listener) { authListeners.push(listener); }
 
 /** True while the URL carries the result of a sign-in, which only the client can read. */
 export function signInReturning() {
@@ -39,11 +47,13 @@ export function signInReturning() {
  * The account signed in on this device, read without the network. Its saved progress can be shown
  * at once. Whether the session is still valid is for getSession to say.
  */
-export function savedUser() {
+export const savedUser = () => savedSession()?.user ?? null;
+
+function savedSession() {
   if (!cloudEnabled) return null;
   try {
     const session = JSON.parse(localStorage.getItem(SESSION_KEY));
-    return session?.refresh_token && session.user?.id ? session.user : null;
+    return session?.refresh_token && session.user?.id ? session : null;
   } catch { return null; }
 }
 
@@ -95,9 +105,11 @@ export function renderGoogleButton(el) {
         nonce: hashedNonce,
         use_fedcm_for_prompt: true,
         callback: async res => {
-          const { data, error } = await (await getClient()).auth.signInWithIdToken({ provider: 'google', token: res.credential, nonce });
-          if (error) reject(error);
-          else resolve(data.session);
+          try {
+            const { data, error } = await (await getClient()).auth.signInWithIdToken({ provider: 'google', token: res.credential, nonce });
+            if (error) reject(error);
+            else resolve(data.session);
+          } catch (error) { reject(error); }
         },
       });
       window.google.accounts.id.renderButton(el, {
@@ -118,10 +130,6 @@ export async function getSession() {
   return data.session;
 }
 
-export async function onAuthChange(cb) {
-  (await getClient()).auth.onAuthStateChange((_event, session) => cb(session));
-}
-
 export async function signInWithGoogle() {
   if (!cloudEnabled) throw new Error('Cloud sync not configured (missing Supabase env keys)');
   const redirectTo = typeof window !== 'undefined' ? window.location.origin : undefined;
@@ -133,13 +141,17 @@ export async function signInWithGoogle() {
   return data;
 }
 
+const EXPIRY_MARGIN_MS = 2 * 60 * 1000;
+
+/** Always ends the session on this device. Ending it on the server too is best effort. */
 export async function signOut() {
-  if (!cloudEnabled) return;
-  const supabase = await getClient();
-  const { error } = await supabase.auth.signOut({ scope: 'local' });
-  if (!error) return;
-  // Supabase clears this device's session even if the server can't be reached,
-  // so that case is a successful local sign-out, not a failure.
-  const { data, error: sessionError } = await supabase.auth.getSession();
-  if (data.session || sessionError) throw error;
+  const session = savedSession();
+  if (!session) return;
+  // Supabase renews an expired session before ending it, which offline takes half a minute and then
+  // keeps the session. Without a usable token, forget it here instead. Supabase drops any renewal
+  // still under way once the saved session is gone.
+  if (session.expires_at * 1000 - Date.now() > EXPIRY_MARGIN_MS) {
+    try { await (await getClient()).auth.signOut({ scope: 'local' }); } catch { /* Forgotten below. */ }
+  }
+  if (savedSession()?.refresh_token === session.refresh_token) localStorage.removeItem(SESSION_KEY);
 }

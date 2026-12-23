@@ -34,8 +34,12 @@ export function commentarySwapPatch(progress, from, to) {
 }
 export const hasReadingProgress = progress => READINGS.some(reading => readingCount(progress, reading) > 0);
 
-export const normalizeProgress = (progress = {}) => Object.fromEntries(
-  ALIYAH_FIELDS.filter(field => progress[field] === true).map(field => [field, true]));
+// Every save runs this over the whole history, so it stays a plain loop.
+export const normalizeProgress = (progress = {}) => {
+  const checked = {};
+  for (const field of ALIYAH_FIELDS) if (progress[field] === true) checked[field] = true;
+  return checked;
+};
 export const readingPatch = patch => Object.fromEntries(
   ALIYAH_FIELDS.filter(field => typeof patch[field] === 'boolean').map(field => [field, patch[field]]));
 export const wholeReadingPatch = (reading, checked) => Object.fromEntries(

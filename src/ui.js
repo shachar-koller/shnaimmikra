@@ -309,7 +309,7 @@ function render({ checksOnly = false } = {}) {
     if (previousCounts[index] !== undefined && counter?.textContent !== previousCounts[index]) pop(counter);
   });
 
-  const drawing = `${key}:${viewSefer}`;
+  const drawing = `${key}:${viewSefer}:${new Date().toDateString()}`;
   if (checksOnly && storageOK && drawnFor === drawing && Object.keys(pieces).every(selector => document.querySelector(selector)) && !document.querySelector('footer .warn')) {
     document.querySelector('#reading').classList.toggle('celebrate', celebrating);
     for (const [selector, markup] of Object.entries(pieces)) {

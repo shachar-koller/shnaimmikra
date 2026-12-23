@@ -1,4 +1,4 @@
-import { cloudEnabled, getClient, getSession, onAuthChange, savedUser, signInReturning, signOut } from './auth.js';
+import { SESSION_KEY, cloudEnabled, getClient, getSession, onAuthChange, savedUser, signInReturning, signOut } from './auth.js';
 import { createRepository, emptyData, storageKey, hasPending } from './storage.js';
 import { createCloudAdapter, createSyncEngine } from './sync.js';
 
@@ -40,7 +40,10 @@ export function createSessionController() {
     if (initialized && same) return;
     // No session, yet its token is still saved: it could not be renewed, most likely offline.
     // The account stays open on this device's copy until it can be.
-    if (!next && user && savedUser()?.id === user.id) { status = 'error'; emit(); return; }
+    if (!next && user && savedUser()?.id === user.id) {
+      if (!engine) { status = 'error'; emit(); }
+      return;
+    }
     // The person may already be reading or checking things off, so don't reset what's on screen.
     const confirmed = same && ready;
     initialized = true;
@@ -53,6 +56,7 @@ export function createSessionController() {
     emit(!confirmed, !confirmed);
     if (!user || !cloudEnabled) return;
     const owner = user.id, client = await getClient();
+    if (user?.id !== owner) return; // Signed out while the client was loading.
     engine = createSyncEngine({
       repository, cloud: createCloudAdapter(client), userId: owner, lock,
       onState(value) { if (user?.id === owner) { status = value; emit(); } },
@@ -74,6 +78,12 @@ export function createSessionController() {
     reconnecting = true;
     try { await enqueueSession(await getSession()); } finally { reconnecting = false; }
   }
+  /** Waits for account changes under way, and refuses to act on a different account than was asked. */
+  async function settled() {
+    const owner = user?.id;
+    await chain;
+    if (user?.id !== owner) throw new Error('Account changed');
+  }
   const retry = () => (engine ? engine.sync() : connect()).catch(() => {});
   return {
     snapshot,
@@ -88,7 +98,7 @@ export function createSessionController() {
       return data;
     },
     async clear() {
-      await chain;
+      await settled();
       if (engine) await engine.clear();
       else if (user) {
         // Saved now, and sent to the account as soon as it can be reached.
@@ -98,12 +108,18 @@ export function createSessionController() {
       else mutate(owner => repository.clear(owner));
     },
     async logout() {
-      await chain;
+      const owner = user?.id;
       // Pending changes are already durable and belong only to this account.
       // A network failure must not discard them or prevent a local sign-out.
-      await engine?.sync().catch(() => {});
+      if (engine) {
+        await settled();
+        await engine?.sync().catch(() => {});
+        if (user?.id !== owner) throw new Error('Account changed');
+      }
       await signOut();
-      await enqueueSession(null);
+      if (savedUser()) return; // Another account signed in meanwhile, and its own event opens it.
+      // Without an engine, the queue may still be waiting for a session that can't be renewed.
+      await (engine ? enqueueSession(null) : activate(null));
     },
     guestData() { return repository.read(null).data; },
     importData(imported, owner, settings = true) {
@@ -112,11 +128,11 @@ export function createSessionController() {
     },
     start() {
       if (cloudEnabled) {
-        chain = getSession().then(activate).catch(() => { ready = true; status = 'error'; emit(true); });
-        void onAuthChange(session => {
+        onAuthChange(session => {
           // Supabase calls must run outside its auth callback.
           setTimeout(() => enqueueSession(session), 0);
-        }).catch(() => {});
+        });
+        chain = getSession().then(activate).catch(() => { ready = true; status = 'error'; emit(true); });
       }
       window.addEventListener('online', retry);
       document.addEventListener('visibilitychange', () => {
@@ -126,6 +142,7 @@ export function createSessionController() {
         if (event.key === storageKey(user?.id)) {
           load(); emit(true); retry();
         }
+        if (cloudEnabled && event.key === SESSION_KEY && !event.newValue) enqueueSession(null); // Signed out in another tab.
       });
       // Also reconcile two devices left open without a focus or network event.
       setInterval(() => { if (document.visibilityState === 'visible') retry(); }, 60000);

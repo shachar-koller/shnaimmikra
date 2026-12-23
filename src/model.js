@@ -23,17 +23,12 @@ export function cycleYear(date = new Date(), israel = false) {
  const day = dayNumber(date), next = cyclesFor(israel).findIndex(([start]) => start > day);
  return FIRST_YEAR + Math.max(0, (next < 0 ? cyclesFor(israel).length : next) - 1);
 }
-const schedules = new Map();
-/** The parshiyos of a cycle. Rows are shared between calls, so callers must not change them. */
 export function schedule(year, israel = false) {
  const cycles = cyclesFor(israel);
  const index = Math.min(Math.max(year - FIRST_YEAR, 0), cycles.length - 1);
- const key = `${index}:${Boolean(israel)}`;
- if (!schedules.has(key)) {
-  const [start, pattern] = cycles[index];
-  schedules.set(key, PARSHA_IDS.map((id, i) => ({ id, names: [id], date: localDate(start + PATTERNS[pattern][i]), num: i + 1 })));
- }
- return schedules.get(key);
+ const [start, pattern] = cycles[index];
+ // Not cached: the dates are local midnights, and a trip changes the time zone under an open app.
+ return PARSHA_IDS.map((id, i) => ({ id, names: [id], date: localDate(start + PATTERNS[pattern][i]), num: i + 1 }));
 }
 export function localShabbosDate(gregDate) {
  // Hebcal greg() returns local midnight, not a UTC date.
@@ -51,6 +46,7 @@ export function shabbosCountdown(targetDate, now = new Date()) {
  if (diffDays === 1) return '1 day away';
  return `${diffDays} days away`;
 }
-const shortDate = new Intl.DateTimeFormat('en-US', { month: 'long', day: 'numeric' });
-const longDate = new Intl.DateTimeFormat('en-US', { month: 'long', day: 'numeric', year: 'numeric' });
-export const formatGregorianDate = (date, withYear = false) => (withYear ? longDate : shortDate).format(date);
+// Formatters keep the time zone they were made in, so they format the calendar day as UTC.
+const shortDate = new Intl.DateTimeFormat('en-US', { timeZone: 'UTC', month: 'long', day: 'numeric' });
+const longDate = new Intl.DateTimeFormat('en-US', { timeZone: 'UTC', month: 'long', day: 'numeric', year: 'numeric' });
+export const formatGregorianDate = (date, withYear = false) => (withYear ? longDate : shortDate).format(dayNumber(date) * DAY);
