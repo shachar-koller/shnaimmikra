@@ -22,10 +22,13 @@ final class FakeCloud: CloudAdapter {
     var places: [SavedPlace] = []
     var revisions = Revisions()
     var pulls: [Revisions] = []
+    var duringPull: (() -> Void)?
 
     func pull(userId: String, known: Revisions) async throws -> RemoteState {
         if offline { throw DataError("offline") }
         pulls.append(known)
+        duringPull?()
+        duringPull = nil
         let same = revisions.progress != nil && revisions.progress == known.progress
         return RemoteState(progress: same ? nil : progress, profile: profile, places: places, revisions: revisions)
     }
@@ -215,11 +218,34 @@ final class SyncTests: XCTestCase {
         XCTAssertEqual(moved, cloud.places)
         XCTAssertEqual(tablet.position(owner: "alice", year: 5787, id: "Noach"), late)
         XCTAssertTrue(phone.unsentPlaces(owner: "alice").isEmpty && tablet.unsentPlaces(owner: "alice").isEmpty)
-        // A slow clock still moves forward from a place another device saved.
-        tablet.savePosition(owner: "alice", year: 5787, id: "Noach", early, now: 150)
-        XCTAssertEqual(tablet.unsentPlaces(owner: "alice").first?.at, 201)
+        // The account decides what was latest, so a phone whose clock ran ahead still follows it.
+        cloud.places = [SavedPlace(year: 5787, id: "Noach", at: 150, position: early)]
+        try await a.sync()
+        XCTAssertEqual(phone.position(owner: "alice", year: 5787, id: "Noach"), early)
+        // One still to be sent is kept.
+        tablet.savePosition(owner: "alice", year: 5787, id: "Noach", late, now: 160)
+        XCTAssertTrue(tablet.acceptPlaces(owner: "alice", cloud.places).isEmpty)
         await a.stop()
         await b.stop()
+    }
+
+    func testLeavingSendsAPlaceSavedDuringARunningSync() async throws {
+        let cloud = FakeCloud(), places = ReaderStore(store: MemorySettingsStore())
+        let place = ReaderPosition(aliyah: 3, ref: "8:1")
+        cloud.revisions = Revisions(progress: 0, places: 0)
+        cloud.duringPull = { places.savePosition(owner: "alice", year: 5787, id: "Noach", place) }
+        let engine = SyncEngine(repository: repository(), cloud: cloud, userId: "alice", places: places)
+        async let first: Void = engine.sync()
+        await Task.yield()
+        try await engine.flush()
+        try await first
+        XCTAssertEqual(cloud.places.map(\.position), [place])
+        XCTAssertTrue(places.unsentPlaces(owner: "alice").isEmpty)
+        let pulls = cloud.pulls
+        XCTAssertEqual(pulls, [Revisions(), Revisions(progress: 0)])
+        try await engine.flush()
+        XCTAssertEqual(cloud.pulls, pulls)
+        await engine.stop()
     }
 
     func testClearPersistsTheResetBeforeContactingTheServer() async throws {
@@ -259,6 +285,17 @@ final class SyncTests: XCTestCase {
 final class CatchUpAndReminderTests: XCTestCase {
     private let calendar = ParshaCalendar.shared
     private let finished = checked(.mikra1).merging(checked(.mikra2)) { $1 }.merging(checked(.rashi)) { $1 }
+
+    func testTodayIsGregorianAndFollowsTheTimeZoneAcrossClockChanges() {
+        let newYork = TimeZone(identifier: "America/New_York")!
+        let lateSaturday = Date(timeIntervalSince1970: 1_793_505_600) // 2026-11-01 04:00 UTC, midnight there.
+        XCTAssertEqual(LocalDay.today(lateSaturday, timeZone: newYork), LocalDay(year: 2026, month: 11, day: 1))
+        XCTAssertEqual(LocalDay.today(lateSaturday.addingTimeInterval(-1), timeZone: newYork), LocalDay(year: 2026, month: 10, day: 31))
+        // The clocks go back that night, so the day lasts 25 hours.
+        XCTAssertEqual(LocalDay(year: 2026, month: 11, day: 1).date(timeZone: newYork), lateSaturday)
+        XCTAssertEqual(LocalDay.today(lateSaturday.addingTimeInterval(25 * 3600 - 1), timeZone: newYork), LocalDay(year: 2026, month: 11, day: 1))
+        XCTAssertEqual(LocalDay(year: 2026, month: 11, day: 2).date(timeZone: newYork), lateSaturday.addingTimeInterval(25 * 3600))
+    }
 
     func testCatchingUpStartsAtTheFirstParshaWithChecks() {
         let rows = calendar.schedule(year: 5787)

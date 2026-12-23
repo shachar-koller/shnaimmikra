@@ -146,19 +146,24 @@ function save() {
   catch { /* The storage warning stays visible; no unsaved write is sent. */ }
 }
 function setProgress(id, patch) {
-  try { data = session.reading(`${year}:${id}`, patch); return true; }
-  catch { announce('Progress could not be saved. Check browser storage.'); return false; }
+  try {
+    data = session.reading(`${year}:${id}`, patch);
+    dismissUndo(); // It would now take back something newer.
+    return true;
+  } catch { announce('Progress could not be saved. Check browser storage.'); return false; }
 }
 
 // A tap can fill or clear several aliyos at once, so for a while it can be taken back exactly.
 const UNDO_MS = 8000;
 let undo = null, undoTimer = null;
+/** Returns what to add to the announcement, since the button itself is far from the focused control. */
 function offerUndo(id, before, patch, message, focusSelector) {
   const restore = Object.fromEntries(Object.entries(patch)
     .filter(([field, value]) => value !== (before[field] === true)).map(([field, value]) => [field, !value]));
   clearTimeout(undoTimer);
   undo = Object.keys(restore).length ? { year, id, restore, message, focusSelector } : null;
   if (undo) undoTimer = setTimeout(expireUndo, UNDO_MS);
+  return undo ? ' Undo is available, or press Control Z.' : '';
 }
 function dismissUndo() {
   clearTimeout(undoTimer);
@@ -170,6 +175,12 @@ function expireUndo() {
   if (document.querySelector('#undo-toast')?.matches(':hover, :focus-within')) undoTimer = setTimeout(expireUndo, 2000);
   else dismissUndo();
 }
+document.addEventListener('keydown', event => {
+  if (!undo || event.key.toLowerCase() !== 'z' || !(event.ctrlKey || event.metaKey) || event.shiftKey || event.altKey) return;
+  if (event.target.closest?.('input, textarea') || document.querySelector('#dialog-root .dialog')) return;
+  event.preventDefault();
+  applyUndo();
+});
 function applyUndo() {
   const { year: cycle, id, restore, focusSelector } = undo;
   dismissUndo();
@@ -180,7 +191,7 @@ function applyUndo() {
   document.querySelector(focusSelector)?.focus({ preventScroll: true });
   announce(saved ? 'Undone.' : 'Progress could not be saved. Check browser storage.');
 }
-const undoToast = () => undo ? `<div class="undo-toast" id="undo-toast"><span>${escapeHtml(undo.message)}</span><button type="button" id="undo-action">Undo</button></div>` : '';
+const undoToast = () => undo ? `<div class="undo-toast" id="undo-toast"><span>${escapeHtml(undo.message)}</span><button type="button" id="undo-action" aria-keyshortcuts="Control+Z Meta+Z">Undo</button></div>` : '';
 
 // This week's and next week's text, so the Chumash tab opens without a connection.
 let prefetched = null;
@@ -565,8 +576,7 @@ function wire(rows, item) {
       return;
     }
     if (COMMENTARIES.includes(reading)) pickCommentary(item.id, reading);
-    if (bulk) offerUndo(item.id, previous, patch, `${readingLabel(reading)} ${readingComplete(state(item.id), reading) ? 'marked' : 'cleared'}`, `#${focusId}`);
-    else dismissUndo();
+    const undoHint = !bulk ? '' : offerUndo(item.id, previous, patch, `${readingLabel(reading)} ${readingComplete(state(item.id), reading) ? 'marked' : 'cleared'}`, `#${focusId}`);
     completedFeedback = !wasComplete && complete(state(item.id)) ? viewKey(item.id) : null;
     bulkReading = bulk ? reading : null;
     render();
@@ -581,7 +591,7 @@ function wire(rows, item) {
       if (preferences(data).confetti) celebrate(document.querySelector('.parsha-meter'));
       if (preferences(data).vibration) haptic([12, 50, 24]);
     }
-    announce(`${readingLabel(reading)}, ${readingCount(state(item.id), reading)} of 7 aliyos. ${titleName(item.names)}${complete(state(item.id)) ? ' complete' : `, ${steps(state(item.id))} of 3 complete`}.`);
+    announce(`${readingLabel(reading)}, ${readingCount(state(item.id), reading)} of 7 aliyos. ${titleName(item.names)}${complete(state(item.id)) ? ' complete' : `, ${steps(state(item.id))} of 3 complete`}.${undoHint}`);
   }
 
   document.querySelectorAll('[data-expand]').forEach(button => button.onclick = () => {

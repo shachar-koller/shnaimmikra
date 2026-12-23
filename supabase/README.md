@@ -104,7 +104,8 @@ Sign-in is Google-only — no other providers are wired.
 - Each check of the account reads one `profiles` row. Progress and reading places are
   downloaded only when their counter there has moved since the last download.
 - Reading places sync per parsha. The latest reading wins by the time it happened,
-  not the time it uploaded; `keep_latest_place` skips older writes.
+  not the time it uploaded. Devices send how long ago that was, and `keep_latest_place`
+  works out the time by the server's clock, so a device with a wrong clock does no harm.
 - Confirmed reset requests survive network failures and retry on reconnect. See
   [the root README](../README.md) for retry, import, and backup behavior.
 

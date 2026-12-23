@@ -60,6 +60,8 @@ public final class SyncEngine {
         }
     }
 
+    private var hasUnsentPlaces: Bool { places?.unsentPlaces(owner: userId).isEmpty == false }
+
     private func pushPlaces() async throws {
         guard let places else { return }
         let unsent = places.unsentPlaces(owner: userId)
@@ -102,21 +104,27 @@ public final class SyncEngine {
         }
         // Only once everything is saved here may the next pull skip it.
         known = remote.revisions
+        // They read on meanwhile. That place goes up next, and what the account then has is needed again.
+        let movedOn = hasUnsentPlaces
+        if movedOn { known.places = nil }
         retryDelay = 1
         onState(record.hasPending ? .pending : .ok)
         if record.hasPending { schedule() }
+        else if movedOn && timer == nil { schedule(after: Self.placeDelay) }
     }
 
     /// Joins a run already in progress rather than starting another.
     public func sync() async throws {
         if stopped { return }
+        if let active { return try await active.value }
         timer?.cancel()
         timer = nil
-        if let active { return try await active.value }
         onState(.syncing)
-        let task = Task { try await self.run() }
+        let task = Task {
+            defer { active = nil }
+            try await run()
+        }
         active = task
-        defer { if active == task { active = nil } }
         do {
             try await task.value
         } catch {
@@ -127,6 +135,13 @@ public final class SyncEngine {
             }
             throw error
         }
+    }
+
+    /// Sends everything waiting, including what a sync already running was too early for.
+    public func flush() async throws {
+        while let active { _ = try? await active.value }
+        if stopped { return }
+        if try hasUnsentPlaces || repository.read(userId).hasPending { try await sync() }
     }
 
     public func changed() {

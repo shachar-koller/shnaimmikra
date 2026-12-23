@@ -111,7 +111,7 @@ public protocol SettingsStore: AnyObject {
     func set(_ value: String?, forKey key: String)
 }
 
-/// Where they were in a parsha, and when, in epoch milliseconds.
+/// Where they were in a parsha, and when, in epoch milliseconds by the clock of whoever saved it.
 public struct SavedPlace: Equatable, Sendable {
     public let year: Int
     public let id: String
@@ -154,9 +154,7 @@ public final class ReaderStore {
 
     public func savePosition(owner: String?, year: Int, id: String, _ position: ReaderPosition,
                              now: Int = Int(Date().timeIntervalSince1970 * 1000)) {
-        let key = positionKey(owner, year, id)
-        // Always later than the place it moves on from, even if that came from a device whose clock is ahead.
-        write(key, position, at: max(now, (place(key)?.at ?? 0) + 1), unsent: owner != nil)
+        write(positionKey(owner, year, id), position, at: now, unsent: owner != nil)
     }
 
     /// Places in this account that it hasn't received yet.
@@ -173,16 +171,17 @@ public final class ReaderStore {
         for item in sent {
             let key = positionKey(owner, item.year, item.id)
             // They may have read on while it was sending.
-            guard let saved = place(key), saved.unsent, saved.at == item.at else { continue }
+            guard let saved = place(key), saved.unsent, saved.at == item.at, saved.position == item.position else { continue }
             write(key, saved.position, at: saved.at, unsent: false)
         }
     }
 
-    /// Takes the account's places that are later than this device's. Returns the ones that moved.
+    /// Takes the account's places, except where this device has one still to send. The account
+    /// decides which reading was latest, so no two devices' clocks are ever compared. Returns the ones that moved.
     public func acceptPlaces(owner: String, _ places: [SavedPlace]) -> [SavedPlace] {
         places.filter { item in
             let key = positionKey(owner, item.year, item.id)
-            guard item.at > place(key)?.at ?? 0 else { return false }
+            if let saved = place(key), saved.unsent || saved.position == item.position { return false }
             write(key, item.position, at: item.at, unsent: false)
             return true
         }

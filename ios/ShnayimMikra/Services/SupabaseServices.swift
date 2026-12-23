@@ -126,9 +126,10 @@ final class SupabaseCloud: CloudAdapter {
     }
 
     func writePlaces(userId: String, _ places: [SavedPlace]) async throws {
+        let now = Int(Date().timeIntervalSince1970 * 1000)
         let rows = places.map { place in
             JSONValue.object([
-                "user_id": .string(userId), "year": JSONValue(place.year), "parsha_id": .string(place.id), "read_at_ms": JSONValue(place.at),
+                "user_id": .string(userId), "year": JSONValue(place.year), "parsha_id": .string(place.id), "age_ms": JSONValue(max(0, now - place.at)),
                 "aliyah": JSONValue(place.position.aliyah), "ref": place.position.ref.map(JSONValue.string) ?? .null,
                 "part": .string(place.position.part.rawValue), "at_end": .bool(place.position.end),
             ])

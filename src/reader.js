@@ -502,18 +502,18 @@ export function createReader(app) {
     const wasComplete = complete(before);
     const saved = app.save(location.id, patch);
     saveNote = saved ? '' : SAVE_FAILED;
-    if (saved && undoMessage) app.offerUndo(location.id, before, patch, undoMessage, focusSelector);
+    const undoHint = !saved || !undoMessage ? '' : app.offerUndo(location.id, before, patch, undoMessage, focusSelector);
     app.render();
     const control = document.querySelector(focusSelector);
     control?.focus({ preventScroll: true });
-    app.announce(saved ? success : SAVE_FAILED);
+    app.announce(saved ? `${success}${undoHint}` : SAVE_FAILED);
     if (!saved) return;
     pop(control);
     const prefs = preferences(app.data());
     if (!wasComplete && complete(progress())) {
       if (prefs.confetti) celebrate(control);
       if (prefs.vibration) haptic([12, 50, 24]);
-      app.announce(`${success} ${name()} complete.`);
+      app.announce(`${success} ${name()} complete.${undoHint}`);
     } else if (prefs.vibration) haptic(6);
   }
 
@@ -623,7 +623,7 @@ export function createReader(app) {
     },
     /** Saves text for offline reading before it is needed. Rejects if any of it couldn't be saved. */
     async prefetch(ids) {
-      for (const id of ids) await loader.load(id);
+      for (const id of ids) await loader.save(id);
     },
     resume: owner => store.resume(owner),
     forget: () => store.forget(),

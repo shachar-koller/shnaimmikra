@@ -205,12 +205,22 @@ final class AppModel {
             MainActor.assumeIsolated { self?.endSleepWork() }
         }
         let token = sleepToken
-        let engine = engine, reminders = reminderTask
-        let unsent = user.map { !places.unsentPlaces(owner: $0.id).isEmpty } ?? false
+        let engine = engine
         Task {
-            await reminders?.value
-            if unsent || status == .pending { try? await engine?.sync() }
+            await remindersPlanned()
+            try? await engine?.flush()
+            // What that brought in may have changed them.
+            await remindersPlanned()
             if token == sleepToken { endSleepWork() }
+        }
+    }
+
+    /// Waits for the newest round of reminders, including one that replaces it meanwhile.
+    private func remindersPlanned() async {
+        var waited: Task<Void, Never>?
+        while let latest = reminderTask, latest != waited {
+            await latest.value
+            waited = latest
         }
     }
 
@@ -278,7 +288,7 @@ final class AppModel {
         await queue?.value
         // Pending changes are already saved and belong only to this account.
         // A network failure must not discard them or prevent a local sign-out.
-        try? await engine?.sync()
+        try? await engine?.flush()
         try await auth?.signOut()
         await enqueue(nil)
     }

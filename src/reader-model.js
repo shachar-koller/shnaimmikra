@@ -89,11 +89,12 @@ export const isMarked = (progress, patch) => Object.keys(patch).every(field => p
 const POSITION_PREFIX = 'shnaim-mikra-reader-position';
 const MODE_PREFIX = 'shnaim-mikra-reader-mode';
 const SESSION_KEY = 'shnaim-mikra-reader-session';
+const samePosition = (a, b) => ['aliyah', 'ref', 'part', 'end'].every(key => a[key] === b[key]);
 const ownerOf = owner => owner || 'guest';
 
 /**
  * Bookmarks live apart from progress, scoped to guest or account, then cycle and parsha.
- * What this page last wrote wins, so a failed write still holds for the current visit.
+ * Storage is shared with other tabs, so memory only holds what could not be written, for the current visit.
  */
 export function createReaderStore(getStorage = () => localStorage, getSessionStorage = () => sessionStorage) {
   const memory = new Map();
@@ -113,8 +114,8 @@ export function createReaderStore(getStorage = () => localStorage, getSessionSto
     try { return getStorage().getItem(key); } catch { return null; }
   }
   function write(key, value) {
-    memory.set(key, value);
-    try { getStorage().setItem(key, value); return true; } catch { return false; }
+    try { getStorage().setItem(key, value); memory.delete(key); return true; }
+    catch { memory.set(key, value); return false; }
   }
   const positionKey = (owner, year, id) => `${POSITION_PREFIX}:${ownerOf(owner)}:${year}:${id}`;
   // A place is its position, when they were there (`at`), and whether the account still needs it (`unsent`).
@@ -133,10 +134,7 @@ export function createReaderStore(getStorage = () => localStorage, getSessionSto
       return place(positionKey(owner, year, id))?.position ?? startPosition();
     },
     savePosition(owner, year, id, position, now = Date.now()) {
-      const key = positionKey(owner, year, id);
-      // Always later than the place it moves on from, even if that came from a device whose clock is ahead.
-      const at = Math.max(now, (place(key)?.at ?? 0) + 1);
-      return writePlace(key, { position, at, unsent: Boolean(owner) });
+      return writePlace(positionKey(owner, year, id), { position, at: now, unsent: Boolean(owner) });
     },
     /** Places in this account that it hasn't received yet. */
     unsentPlaces(owner) {
@@ -148,18 +146,21 @@ export function createReaderStore(getStorage = () => localStorage, getSessionSto
       });
     },
     acknowledgePlaces(owner, sent) {
-      for (const { year, id, at } of sent) {
+      for (const { year, id, at, position } of sent) {
         const key = positionKey(owner, year, id), saved = place(key);
         // They may have read on while it was sending.
-        if (saved?.unsent && saved.at === at) writePlace(key, { ...saved, unsent: false });
+        if (saved?.unsent && saved.at === at && samePosition(saved.position, position)) writePlace(key, { ...saved, unsent: false });
       }
     },
-    /** Takes the account's places that are later than this device's. Returns the ones that moved. */
-    acceptPlaces(owner, places) {
-      return places.filter(({ year, id, at, position }) => {
-        const key = positionKey(owner, year, id);
-        if (at <= (place(key)?.at ?? 0)) return false;
-        writePlace(key, { position: cleanPosition(position), at, unsent: false });
+    /**
+     * Takes the account's places, except where this device has one still to send. The account
+     * decides which reading was latest, so no two devices' clocks are ever compared. Returns the ones that moved.
+     */
+    acceptPlaces(owner, places, now = Date.now()) {
+      return places.filter(({ year, id, position: received }) => {
+        const key = positionKey(owner, year, id), saved = place(key), position = cleanPosition(received);
+        if (saved && (saved.unsent || samePosition(saved.position, position))) return false;
+        writePlace(key, { position, at: now, unsent: false });
         return true;
       });
     },

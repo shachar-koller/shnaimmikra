@@ -14,8 +14,11 @@ create table public.reader_places (
   ref text check (char_length(ref) <= 12),
   part text not null default 'first' check (part in ('first', 'targum', 'second')),
   at_end boolean not null default false,
-  -- When the person was there, by their device's clock, in epoch milliseconds.
-  read_at_ms bigint not null check (read_at_ms > 0),
+  -- How long before the upload the person was there. Devices send this rather than a time,
+  -- so one whose clock is wrong neither locks out the others nor is locked out.
+  age_ms bigint not null default 0,
+  -- When that was by the server's clock, in epoch milliseconds. Always set by the trigger.
+  read_at_ms bigint not null,
   primary key (user_id, year, parsha_id)
 );
 
@@ -24,10 +27,14 @@ create table public.reader_places (
 create function public.keep_latest_place()
 returns trigger language plpgsql set search_path = '' as $$
 begin
-  -- A clock set ahead must not lock out every other device.
-  new.read_at_ms = least(new.read_at_ms, (extract(epoch from clock_timestamp()) * 1000)::bigint);
-  if tg_op = 'UPDATE' and new.read_at_ms <= old.read_at_ms then
-    return null;
+  new.read_at_ms = (extract(epoch from clock_timestamp()) * 1000)::bigint - greatest(new.age_ms, 0);
+  if tg_op = 'UPDATE' then
+    -- A slow upload makes its place look that much later than it was, so one read just
+    -- after it can seem older. That close together, the last upload is the latest reading.
+    if new.read_at_ms < old.read_at_ms - 15000 then
+      return null;
+    end if;
+    new.read_at_ms = greatest(new.read_at_ms, old.read_at_ms);
   end if;
   return new;
 end $$;

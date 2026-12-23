@@ -69,6 +69,13 @@ test.describe('undo', () => {
     await page.locator('#expand-mikra1').click();
     await page.locator('#aliyah-mikra1-0').click();
     await expect(page.locator('#undo-toast')).toHaveCount(0);
+    // It can be taken back from the keyboard, without finding the button.
+    const before = await progressOf(page, 'Noach');
+    await page.locator('#reading-onkelos').press('Enter');
+    await expect(page.locator('#announcement')).toContainText('Undo is available');
+    await page.keyboard.press('Control+z');
+    expect(await progressOf(page, 'Noach')).toMatchObject(before);
+    await expect(page.locator('#reading-onkelos')).toHaveAttribute('aria-checked', 'false');
   });
 
   test('the offer sits above the tab bar and leaves by itself', async ({ page }) => {
@@ -92,7 +99,10 @@ test.describe('undo', () => {
     expect(await progressOf(page, 'Noach')).toEqual({ mikra1_1: true });
     await expect(page.locator('#reader-complete')).toHaveText('Mark aliyah complete');
     await expect(page.locator('#reader-complete')).toBeFocused();
+    await page.locator('#reader-complete').click();
     await page.locator('#reader-check-mikra1').click();
+    await expect(page.locator('#undo-toast'), 'a newer change ends the offer').toHaveCount(0);
+    for (const reading of ['mikra2', 'onkelos']) await page.locator(`#reader-check-${reading}`).click();
     expect(await progressOf(page, 'Noach')).toEqual({});
     await expect(page.locator('#reader-check-mikra1')).toHaveAttribute('aria-checked', 'false');
     await page.locator('#reader-check-onkelos').click();
@@ -124,11 +134,6 @@ test.describe('syncing', () => {
 
     cloud.setPlace({ year: 5787, parsha_id: 'Noach', aliyah: 6, ref: '2:10', part: 'second', at_end: false, read_at_ms: Date.parse('2026-10-11T13:00:00Z') });
     await online(page);
-    await expect(page.locator('#reader-location')).toHaveText('Aliyah 7 · Pasuk 2 of 2');
-    // An older one is not.
-    cloud.setPlace({ year: 5787, parsha_id: 'Noach', aliyah: 0, ref: '1:1', part: 'first', at_end: false, read_at_ms: 5 });
-    await online(page);
-    await page.waitForTimeout(300);
     await expect(page.locator('#reader-location')).toHaveText('Aliyah 7 · Pasuk 2 of 2');
   });
 

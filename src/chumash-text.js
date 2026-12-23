@@ -137,6 +137,12 @@ export function createTextLoader({
   return {
     /** Synchronous, so a parsha already in memory shows without a loading flash. */
     peek: id => memory.get(id),
+    /** Rejects unless the text is on this device for reading offline, trying again if an earlier save failed. */
+    async save(id) {
+      let result = await this.load(id);
+      if (!result.saved) result = await loadFresh(id);
+      if (!result.saved) throw new Error('Text could not be saved');
+    },
     load(id) {
       if (memory.has(id)) return Promise.resolve(memory.get(id));
       if (!active.has(id)) active.set(id, loadFresh(id).finally(() => active.delete(id)));

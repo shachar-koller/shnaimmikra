@@ -9,11 +9,11 @@ export function createCloudAdapter(client) {
   async function pullPlaces(userId) {
     // Newest first, so a limit could only ever drop parshiyos from years ago.
     const { data, error } = await client.from('reader_places')
-      .select('year, parsha_id, aliyah, ref, part, at_end, read_at_ms')
+      .select('year, parsha_id, aliyah, ref, part, at_end')
       .eq('user_id', userId).order('read_at_ms', { ascending: false }).limit(1000);
     if (error) throw error;
     return data.map(row => ({
-      year: row.year, id: row.parsha_id, at: row.read_at_ms,
+      year: row.year, id: row.parsha_id,
       position: { aliyah: row.aliyah, ref: row.ref, part: row.part, end: row.at_end },
     }));
   }
@@ -51,8 +51,9 @@ export function createCloudAdapter(client) {
       };
     },
     async writePlaces(userId, places) {
+      const now = Date.now();
       const { error } = await client.from('reader_places').upsert(places.map(({ year, id, at, position }) => ({
-        user_id: userId, year, parsha_id: id, read_at_ms: at,
+        user_id: userId, year, parsha_id: id, age_ms: Math.max(0, now - at),
         aliyah: position.aliyah, ref: position.ref, part: position.part, at_end: position.end,
       })), { onConflict: 'user_id,year,parsha_id' });
       if (error) throw error;
@@ -91,8 +92,9 @@ export function createSyncEngine({
     clearTimeout(timer);
     timer = setTimeout(() => { timer = null; sync().catch(() => {}); }, delay);
   }
+  const unsentPlaces = () => places?.unsentPlaces(userId) ?? [];
   async function pushPlaces() {
-    const unsent = places?.unsentPlaces(userId) ?? [];
+    const unsent = unsentPlaces();
     if (stopped || !unsent.length) return;
     await cloud.writePlaces(userId, unsent);
     places.acknowledgePlaces(userId, unsent);
@@ -119,9 +121,9 @@ export function createSyncEngine({
   }
   function sync() {
     if (stopped) return Promise.resolve();
+    if (active) return active;
     clearTimeout(timer);
     timer = null;
-    if (active) return active;
     onState('syncing');
     active = lock(`shnaim-sync:${userId}`, async () => {
       if (stopped) return;
@@ -136,10 +138,14 @@ export function createSyncEngine({
       const moved = remote.places ? places?.acceptPlaces(userId, remote.places) : null;
       if (moved?.length) onPlaces(moved);
       // Only once everything is saved here may the next pull skip it.
-      known = remote.revisions ?? {};
+      known = { ...remote.revisions };
+      // They read on meanwhile. That place goes up next, and what the account then has is needed again.
+      const movedOn = unsentPlaces().length > 0;
+      if (movedOn) delete known.places;
       retryDelay = 1000;
       onState(hasPending(record) ? 'pending' : 'ok');
       if (hasPending(record)) schedule();
+      else if (movedOn && !timer) schedule(PLACE_DELAY_MS);
     }).catch(error => {
       if (!stopped) {
         onState('error');
@@ -152,6 +158,11 @@ export function createSyncEngine({
   }
   return {
     sync,
+    /** Sends everything waiting, including what a sync already running was too early for. */
+    async flush() {
+      while (active) await active.catch(() => {});
+      if (!stopped && (unsentPlaces().length || hasPending(repository.read(userId)))) await sync();
+    },
     changed() { onState('pending'); schedule(); },
     // Never delays a sync that is already due.
     placeChanged() { if (!timer) schedule(PLACE_DELAY_MS); },

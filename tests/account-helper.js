@@ -19,9 +19,10 @@ export async function mockAccount(page, { failDelete = false, delayedWrite = fal
     if (offline) { await route.abort(); return; }
     if (url.pathname.endsWith('/reader_places')) {
       if (request.method() !== 'GET') {
-        for (const row of request.postDataJSON()) {
+        for (const { age_ms: age, ...sent } of request.postDataJSON()) {
+          const row = { ...sent, read_at_ms: Date.now() - age };
           const current = places.find(p => p.year === row.year && p.parsha_id === row.parsha_id);
-          if (current && current.read_at_ms >= row.read_at_ms) continue;
+          if (current && current.read_at_ms - 15000 > row.read_at_ms) continue;
           places = [...places.filter(p => p !== current), row];
           placesRevision += 1;
         }

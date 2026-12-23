@@ -89,7 +89,7 @@ export function createSessionController() {
       await chain;
       // Pending changes are already durable and belong only to this account.
       // A network failure must not discard them or prevent a local sign-out.
-      await engine?.sync().catch(() => {});
+      await engine?.flush().catch(() => {});
       await signOut();
       await enqueueSession(null);
     },
@@ -109,7 +109,8 @@ export function createSessionController() {
       window.addEventListener('online', retry);
       document.addEventListener('visibilitychange', () => {
         // Leaving is the last chance to send the place before they pick up another device.
-        if (document.visibilityState === 'visible' || (user && places.unsentPlaces(user.id).length)) retry();
+        if (document.visibilityState === 'visible') retry();
+        else engine?.flush().catch(() => {});
       });
       window.addEventListener('storage', event => {
         if (event.key === storageKey(user?.id)) {
