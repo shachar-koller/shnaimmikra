@@ -1,17 +1,20 @@
 import { SESSION_KEY, cloudEnabled, getClient, getSession, onAuthChange, savedUser, signInReturning, signOut } from './auth.js';
 import { createRepository, emptyData, storageKey, hasPending } from './storage.js';
 import { createCloudAdapter, createSyncEngine } from './sync.js';
+import { createReaderStore } from './reader-model.js';
 
 export function createSessionController() {
   const repository = createRepository(localStorage);
-  const listeners = new Set();
+  const places = createReaderStore();
+  const listeners = new Set(), placeListeners = new Set();
   // The last account's saved progress shows right away; activate() then confirms who is signed in.
   let user = signInReturning() ? null : savedUser();
   let data = emptyData(), status = user ? 'pending' : 'local', storageOK = true;
   let engine = null, chain = Promise.resolve(), initialized = false, ready = !cloudEnabled || !signInReturning();
   let reconnecting = false;
+  let failures = 0; // Syncs failed in a row. One is usually a phone waking up, and fixes itself.
   const lock = (name, work) => navigator.locks ? navigator.locks.request(name, work) : Promise.resolve().then(work);
-  const snapshot = () => ({ user, data, status, storageOK, ready });
+  const snapshot = () => ({ user, data, status, storageOK, ready, syncProblem: !storageOK || failures > 1 });
   const emit = (refresh = false, accountChanged = false) => {
     for (const listener of listeners) listener(snapshot(), { refresh, accountChanged });
   };
@@ -41,7 +44,7 @@ export function createSessionController() {
     // No session, yet its token is still saved: it could not be renewed, most likely offline.
     // The account stays open on this device's copy until it can be.
     if (!next && user && savedUser()?.id === user.id) {
-      if (!engine) { status = 'error'; emit(); }
+      if (!engine) { status = 'error'; failures += 1; emit(); }
       return;
     }
     // The person may already be reading or checking things off, so don't reset what's on screen.
@@ -50,6 +53,7 @@ export function createSessionController() {
     await engine?.stop();
     engine = null;
     user = next;
+    failures = 0;
     ready = true;
     load();
     status = user ? 'pending' : 'local';
@@ -58,8 +62,14 @@ export function createSessionController() {
     const owner = user.id, client = await getClient();
     if (user?.id !== owner) return; // Signed out while the client was loading.
     engine = createSyncEngine({
-      repository, cloud: createCloudAdapter(client), userId: owner, lock,
-      onState(value) { if (user?.id === owner) { status = value; emit(); } },
+      repository, cloud: createCloudAdapter(client), userId: owner, places, lock,
+      onState(value) {
+        if (user?.id !== owner) return;
+        if (value === 'ok') failures = 0;
+        else if (value === 'error') failures += 1;
+        status = value; emit();
+      },
+      onPlaces(moved) { if (user?.id === owner) for (const listener of placeListeners) listener(moved); },
       onData(value) {
         if (user?.id !== owner) return;
         const changed = JSON.stringify(data) !== JSON.stringify(value);
@@ -87,6 +97,10 @@ export function createSessionController() {
   const retry = () => (engine ? engine.sync() : connect()).catch(() => {});
   return {
     snapshot,
+    places,
+    /** The reader saved a new place. It waits its turn rather than syncing at once. */
+    placeSaved() { engine?.placeChanged(); },
+    onPlaces(listener) { placeListeners.add(listener); },
     subscribe(listener) { listeners.add(listener); return () => listeners.delete(listener); },
     reading(key, patch) { return mutate(owner => repository.reading(owner, key, patch)); },
     settings(patch) { return mutate(owner => repository.settings(owner, patch)); },
@@ -113,7 +127,7 @@ export function createSessionController() {
       // A network failure must not discard them or prevent a local sign-out.
       if (engine) {
         await settled();
-        await engine?.sync().catch(() => {});
+        await engine?.flush().catch(() => {});
         if (user?.id !== owner) throw new Error('Account changed');
       }
       await signOut();
@@ -132,11 +146,13 @@ export function createSessionController() {
           // Supabase calls must run outside its auth callback.
           setTimeout(() => enqueueSession(session), 0);
         });
-        chain = getSession().then(activate).catch(() => { ready = true; status = 'error'; emit(true); });
+        chain = getSession().then(activate).catch(() => { ready = true; status = 'error'; failures = 2; emit(true); });
       }
       window.addEventListener('online', retry);
       document.addEventListener('visibilitychange', () => {
+        // Leaving is the last chance to send the place before they pick up another device.
         if (document.visibilityState === 'visible') retry();
+        else engine?.flush().catch(() => {});
       });
       window.addEventListener('storage', event => {
         if (event.key === storageKey(user?.id)) {

@@ -108,22 +108,59 @@ final class SupabaseCloud: CloudAdapter {
         }
     }
 
-    func pull(userId: String) async throws -> RemoteState {
+    private func pullPlaces(_ userId: String) async throws -> [SavedPlace] {
+        // Newest first, so the limit could only ever drop parshiyos from years ago.
+        let rows: [[String: JSONValue]] = try await client.from("reader_places")
+            .select("year, parsha_id, aliyah, ref, part, at_end, read_at_ms")
+            .eq("user_id", value: userId)
+            .order("read_at_ms", ascending: false)
+            .limit(1000)
+            .execute().value
+        return rows.compactMap { row in
+            guard let year = row["year"]?.integer, let id = row["parsha_id"]?.string, let at = row["read_at_ms"]?.integer else { return nil }
+            let position = ReaderPosition.clean(.object([
+                "aliyah": row["aliyah"] ?? .null, "ref": row["ref"] ?? .null, "part": row["part"] ?? .null, "end": row["at_end"] ?? .null,
+            ]))
+            return SavedPlace(year: year, id: id, at: at, position: position)
+        }
+    }
+
+    func writePlaces(userId: String, _ places: [SavedPlace]) async throws {
+        let now = Int(Date().timeIntervalSince1970 * 1000)
+        let rows = places.map { place in
+            JSONValue.object([
+                "user_id": .string(userId), "year": JSONValue(place.year), "parsha_id": .string(place.id), "age_ms": JSONValue(max(0, now - place.at)),
+                "aliyah": JSONValue(place.position.aliyah), "ref": place.position.ref.map(JSONValue.string) ?? .null,
+                "part": .string(place.position.part.rawValue), "at_end": .bool(place.position.end),
+            ])
+        }
+        try await client.from("reader_places").upsert(rows, onConflict: "user_id,year,parsha_id", returning: .minimal).execute()
+    }
+
+    /// The counters are read first: a change landing in between shows as a newer counter
+    /// next time, so it is downloaded twice rather than missed.
+    func pull(userId: String, known: Revisions) async throws -> RemoteState {
         let profiles: [[String: JSONValue]] = try await client.from("profiles")
-            .select(settingKeys.map(Self.column).joined(separator: ", "))
+            .select((settingKeys.map(Self.column) + ["progress_revision", "places_revision"]).joined(separator: ", "))
             .eq("id", value: userId)
             .limit(1)
             .execute().value
-        let rows = try await pullAllProgress(userId)
-        var progress: [String: [String: Bool]] = [:]
-        for row in rows {
-            guard let year = row["year"]?.integer, let id = row["parsha_id"]?.string else { continue }
-            progress[progressKey(year, id)] = readingPatch(row.compactMapValues(\.bool))
+        let revisions = Revisions(progress: profiles.first?["progress_revision"]?.integer, places: profiles.first?["places_revision"]?.integer)
+        var progress: [String: [String: Bool]]?
+        if revisions.progress == nil || revisions.progress != known.progress {
+            var latest: [String: [String: Bool]] = [:]
+            for row in try await pullAllProgress(userId) {
+                guard let year = row["year"]?.integer, let id = row["parsha_id"]?.string else { continue }
+                latest[progressKey(year, id)] = readingPatch(row.compactMapValues(\.bool))
+            }
+            progress = latest
         }
+        var places: [SavedPlace]?
+        if revisions.places == nil || revisions.places != known.places { places = try await pullPlaces(userId) }
         let profile = profiles.first.map { row in
             Dictionary(uniqueKeysWithValues: settingKeys.map { ($0, row[Self.column($0)] ?? .null) })
         }
-        return RemoteState(progress: progress, profile: profile)
+        return RemoteState(progress: progress, profile: profile, places: places, revisions: revisions)
     }
 
     func writeProgress(userId: String, key: String, patch: [String: Bool]) async throws {

@@ -24,7 +24,7 @@ final class ReaderController {
     static let saveFailed = "Progress could not be saved. Check this device's storage."
 
     @ObservationIgnored private unowned let app: AppModel
-    @ObservationIgnored private let store = ReaderStore(store: DefaultsSettingsStore())
+    @ObservationIgnored private let store: ReaderStore
     @ObservationIgnored private let library: TextLibrary
     @ObservationIgnored private let textDirectory: URL
     @ObservationIgnored private var opening = true
@@ -49,6 +49,7 @@ final class ReaderController {
 
     init(app: AppModel) {
         self.app = app
+        store = app.places
         let base = Bundle.main.resourceURL ?? Bundle.main.bundleURL
         textDirectory = base.appendingPathComponent("chumash/v1", isDirectory: true)
         library = TextLibrary(directory: textDirectory)
@@ -120,6 +121,15 @@ final class ReaderController {
         guard dirty, let location else { return }
         dirty = false
         store.savePosition(owner: location.owner, year: location.year, id: location.id, location.position)
+        app.placeSaved()
+    }
+
+    /// Another device read further on. Follow it, unless they are moving here right now.
+    func placesMoved(_ moved: [SavedPlace]) {
+        guard let current = location, !dirty,
+              let place = moved.first(where: { $0.year == current.year && $0.id == current.id }) else { return }
+        location?.position = parsha.map { resolvePosition($0, place.position) } ?? place.position
+        scrollRequest += 1
     }
 
     private func setPosition(_ position: ReaderPosition, later: Bool = false) {
@@ -210,15 +220,25 @@ final class ReaderController {
         return rows[index + 1]
     }
 
-    /// Reading never marks anything; only these buttons do, and they only ever add checks.
-    func mark(_ patch: [String: Bool]) {
+    /// Reading never marks anything; only these buttons do. `undo` names a change of several checks.
+    func mark(_ patch: [String: Bool], undo: String? = nil) {
         guard let id = location?.id, !isMarked(progress, patch) else { return }
+        let before = progress
         let wasComplete = isComplete(app.state(id))
         let saved = app.setProgress(id, patch)
         saveNote = saved ? "" : Self.saveFailed
         guard saved else { return }
+        if let undo { app.offerUndo(id, before: before, patch: patch, message: undo) }
         if !wasComplete && isComplete(app.state(id)) { app.celebrate() }
         else { Haptics.tap(app.prefs.vibration) }
+    }
+
+    /// Checks or unchecks one reading of this aliyah.
+    func toggle(_ reading: Reading) {
+        let field = aliyahField(reading, position.aliyah)
+        guard let id = location?.id else { return }
+        if progress[field] != true { mark([field: true]); return }
+        saveNote = app.setProgress(id, [field: false]) ? "" : Self.saveFailed
     }
 
     /// Once this aliyah's marks are in, moving on is the obvious next step.

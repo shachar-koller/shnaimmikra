@@ -1,4 +1,5 @@
 import { test, expect } from '@playwright/test';
+import { chooseTheme } from './fixtures.js';
 import { mockAccount } from './account-helper.js';
 
 test.beforeEach(async ({ page }) => {
@@ -167,10 +168,11 @@ test('the bar is hidden on the welcome screen', async ({ page }) => {
 });
 
 test('the last tracker row can scroll clear of the bar, with glass in every theme', async ({ page }) => {
+  test.setTimeout(90000); // Opens the picker for each of the 20 themes.
   await page.setViewportSize({ width: 320, height: 568 });
   for (const theme of ['grayscale', 'dark-grayscale', 'forest', 'forest-dark', 'parchment', 'midnight', 'tekhelet', 'kinneret', 'jerusalem-stone', 'olive-press', 'pomegranate', 'havdalah', 'etrog', 'negev', 'argaman', 'lailah', 'shkiah', 'kiddush', 'hadas', 'bareket']) {
     await page.locator('#settings').click();
-    await page.locator(`[data-theme-choice="${theme}"]`).click();
+    await chooseTheme(page, theme);
     await page.locator('#tracker').click();
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
     const glass = await page.locator('.tabbar').evaluate(bar => getComputedStyle(bar, '::before').backdropFilter);

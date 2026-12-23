@@ -16,8 +16,15 @@ public struct LocalDay: Hashable, Comparable, Sendable {
         number = era * 146097 + doe - 719468
     }
 
-    public static func today(_ now: Date = Date(), calendar: Calendar = .current) -> LocalDay {
-        let parts = calendar.dateComponents([.year, .month, .day], from: now)
+    /// Always Gregorian, whatever calendar the phone is set to.
+    private static func gregorian(_ timeZone: TimeZone) -> Calendar {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = timeZone
+        return calendar
+    }
+
+    public static func today(_ now: Date = Date(), timeZone: TimeZone = .current) -> LocalDay {
+        let parts = gregorian(timeZone).dateComponents([.year, .month, .day], from: now)
         return LocalDay(year: parts.year!, month: parts.month!, day: parts.day!)
     }
 
@@ -33,10 +40,10 @@ public struct LocalDay: Hashable, Comparable, Sendable {
         return (yoe + era * 400 + (month <= 2 ? 1 : 0), month, day)
     }
 
-    /// Midnight of this day in the given calendar's time zone.
-    public func date(calendar: Calendar = .current) -> Date {
+    /// Midnight of this day in the given time zone.
+    public func date(timeZone: TimeZone = .current) -> Date {
         let (year, month, day) = components
-        return calendar.date(from: DateComponents(year: year, month: month, day: day)) ?? Date(timeIntervalSince1970: Double(number) * 86400)
+        return Self.gregorian(timeZone).date(from: DateComponents(year: year, month: month, day: day)) ?? Date(timeIntervalSince1970: Double(number) * 86400)
     }
 
     public static func < (lhs: LocalDay, rhs: LocalDay) -> Bool { lhs.number < rhs.number }
@@ -112,6 +119,14 @@ public final class ParshaCalendar: @unchecked Sendable {
 
 public func currentParsha(_ rows: [ParshaRow], today: LocalDay = .today()) -> ParshaRow {
     rows.first { $0.day >= today } ?? rows[rows.count - 1]
+}
+
+/// Parshiyos whose Shabbos passed unfinished. Someone who starts partway through a cycle
+/// hasn't missed what came before, so it counts from the first parsha with any checks.
+public func catchUpRows(_ rows: [ParshaRow], week: ParshaRow, progress: (String) -> ParshaProgress) -> [ParshaRow] {
+    let passed = rows.filter { $0.day < week.day }
+    guard let first = passed.firstIndex(where: { hasReadingProgress(progress($0.id)) }) else { return [] }
+    return passed[first...].filter { !isComplete(progress($0.id)) }
 }
 
 public func shabbosCountdown(_ target: LocalDay, today: LocalDay = .today()) -> String {

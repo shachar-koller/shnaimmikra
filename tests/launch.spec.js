@@ -42,7 +42,7 @@ test('an account stays open when its session cannot be renewed offline, and sync
   await page.locator('#account').click();
   // Supabase keeps trying for about half a minute before it gives up.
   await expect(page.locator('#sync-status')).toContainText('Could not sync', { timeout: 45000 });
-  await expect(page.locator('#account')).toHaveAccessibleName('Account, reader@example.com');
+  await expect(page.locator('#account')).toHaveAccessibleName('Account, reader@example.com, not synced');
   await page.reload();
   await expect(page.locator('[data-reading="mikra1"]')).toHaveAttribute('aria-checked', 'true');
   await page.unroute(refreshes);

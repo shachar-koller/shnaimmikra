@@ -87,8 +87,8 @@ The SwiftUI app itself has no automated tests.
 
 ## Differences from the web app
 
-- **Reminders** are notifications on the device rather than a calendar file. The days and time are the same synced setting, so choosing them on the web also schedules them on the phone once notifications are allowed there.
+- **Reminders** are notifications on the device rather than a calendar file. The days and time are the same synced setting, so choosing them on the web also schedules them on the phone once notifications are allowed there. Each one names the next reading, and a week that is already finished has none. iOS can only show what was scheduled ahead, so the app plans up to 60 and rewrites them whenever progress changes or it opens; something marked on another device shows in them after the app next opens.
 - **Text** for every parsha is included in the app, so the reader works offline without opening each parsha first.
 - **Tab bar glass** isn't a setting: the app uses the system tab bar, which is Liquid Glass on iOS 26. The web app's glass level still syncs and is left as it was.
-- **Reader places and the last reading mode** stay on each device, as they do on the web. A fresh launch opens the Tracker.
+- **The last reading mode** stays on each device, as it does on the web. Reader places sync with the account, and the latest reading wins. A fresh launch opens the Tracker.
 - Backups are the same files, so either app can restore the other's.

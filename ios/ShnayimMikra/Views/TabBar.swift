@@ -16,6 +16,8 @@ struct NativeTabBar: UIViewRepresentable {
 
     let selected: AppModel.Tab
     let palette: Palette
+    /// Marks the Account tab when changes aren't being saved or synced.
+    let alert: Bool
     let onSelect: (AppModel.Tab) -> Void
 
     func makeUIView(context: Context) -> NativeTabBarHost { NativeTabBarHost() }
@@ -24,6 +26,7 @@ struct NativeTabBar: UIViewRepresentable {
         host.onSelect = onSelect
         host.selected = selected
         host.tint = UIColor(palette.accent)
+        host.alert = alert
         host.overrideUserInterfaceStyle = palette.theme.isDark ? .dark : .light
     }
 }
@@ -32,6 +35,8 @@ final class NativeTabBarHost: UIView, UITabBarDelegate {
     var onSelect: (AppModel.Tab) -> Void = { _ in }
     var selected = AppModel.Tab.tracker { didSet { showSelection() } }
     var tint: UIColor = .tintColor { didSet { tabBar.tintColor = tint } }
+
+    var alert = false { didSet { if alert != oldValue { showAlert() } } }
 
     private let tabBar = BottomAnchoredTabBar()
     private let tabs = AppModel.Tab.allCases
@@ -74,6 +79,13 @@ final class NativeTabBarHost: UIView, UITabBarDelegate {
 
     func tabBar(_ tabBar: UITabBar, didSelect item: UITabBarItem) {
         onSelect(tabs[item.tag])
+    }
+
+    private func showAlert() {
+        guard let index = tabs.firstIndex(of: .account), let item = tabBar.items?[index] else { return }
+        // An empty badge is a plain dot.
+        item.badgeValue = alert ? "" : nil
+        item.accessibilityLabel = tabs[index].accessibilityName + (alert ? ", changes not synced" : "")
     }
 
     private func showSelection() {

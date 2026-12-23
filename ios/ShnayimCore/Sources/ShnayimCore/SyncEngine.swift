@@ -4,7 +4,9 @@ import Foundation
 
 /// The account's storage. The app implements it with Supabase; tests with memory.
 public protocol CloudAdapter: AnyObject {
-    func pull(userId: String) async throws -> RemoteState
+    /// Leaves out progress or places whose counter still matches `known`.
+    func pull(userId: String, known: Revisions) async throws -> RemoteState
+    func writePlaces(userId: String, _ places: [SavedPlace]) async throws
     /// Only the edited fields are written, so readings made on another device are preserved.
     func writeProgress(userId: String, key: String, patch: [String: Bool]) async throws
     func writeProfile(userId: String, patch: [String: JSONValue]) async throws
@@ -24,18 +26,27 @@ public final class SyncEngine {
     private let userId: String
     private let onState: (SyncStatus) -> Void
     private let onData: (AppData) -> Void
+    private let places: ReaderStore?
+    private let onPlaces: ([SavedPlace]) -> Void
+    private var known = Revisions()
     private var active: Task<Void, Error>?
     private var timer: Task<Void, Never>?
     private var stopped = false
     private var retryDelay: Double = 1
 
-    public init(repository: Repository, cloud: CloudAdapter, userId: String,
-                onState: @escaping (SyncStatus) -> Void = { _ in }, onData: @escaping (AppData) -> Void = { _ in }) {
+    /// Reading moves the place every few seconds, so it uploads at a calmer pace than checkmarks.
+    private static let placeDelay: Double = 10
+
+    public init(repository: Repository, cloud: CloudAdapter, userId: String, places: ReaderStore? = nil,
+                onState: @escaping (SyncStatus) -> Void = { _ in }, onData: @escaping (AppData) -> Void = { _ in },
+                onPlaces: @escaping ([SavedPlace]) -> Void = { _ in }) {
         self.repository = repository
         self.cloud = cloud
         self.userId = userId
         self.onState = onState
         self.onData = onData
+        self.places = places
+        self.onPlaces = onPlaces
     }
 
     private func schedule(after seconds: Double = 0.4) {
@@ -44,8 +55,19 @@ public final class SyncEngine {
         timer = Task { [weak self] in
             try? await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
             guard !Task.isCancelled else { return }
+            self?.timer = nil
             try? await self?.sync()
         }
+    }
+
+    private var hasUnsentPlaces: Bool { places?.unsentPlaces(owner: userId).isEmpty == false }
+
+    private func pushPlaces() async throws {
+        guard let places else { return }
+        let unsent = places.unsentPlaces(owner: userId)
+        guard !stopped, !unsent.isEmpty else { return }
+        try await cloud.writePlaces(userId: userId, unsent)
+        places.acknowledgePlaces(owner: userId, unsent)
     }
 
     private func drain() async throws {
@@ -70,24 +92,39 @@ public final class SyncEngine {
         if stopped { return }
         if try repository.read(userId).hasPending { try await drain() }
         if stopped { return }
-        let remote = try await cloud.pull(userId: userId)
+        try await pushPlaces()
+        if stopped { return }
+        let remote = try await cloud.pull(userId: userId, known: known)
         if stopped { return }
         let record = try repository.acceptRemote(userId, remote)
         onData(record.data)
+        if let places, let latest = remote.places {
+            let moved = places.acceptPlaces(owner: userId, latest)
+            if !moved.isEmpty { onPlaces(moved) }
+        }
+        // Only once everything is saved here may the next pull skip it.
+        known = remote.revisions
+        // They read on meanwhile. That place goes up next, and what the account then has is needed again.
+        let movedOn = hasUnsentPlaces
+        if movedOn { known.places = nil }
         retryDelay = 1
         onState(record.hasPending ? .pending : .ok)
         if record.hasPending { schedule() }
+        else if movedOn && timer == nil { schedule(after: Self.placeDelay) }
     }
 
     /// Joins a run already in progress rather than starting another.
     public func sync() async throws {
         if stopped { return }
-        timer?.cancel()
         if let active { return try await active.value }
+        timer?.cancel()
+        timer = nil
         onState(.syncing)
-        let task = Task { try await self.run() }
+        let task = Task {
+            defer { active = nil }
+            try await run()
+        }
         active = task
-        defer { if active == task { active = nil } }
         do {
             try await task.value
         } catch {
@@ -100,9 +137,22 @@ public final class SyncEngine {
         }
     }
 
+    /// Sends everything waiting, including what a sync already running was too early for.
+    /// If that one fails so does this: someone leaving shouldn't wait for a second timeout.
+    public func flush() async throws {
+        while let active { try await active.value }
+        if stopped { return }
+        if try hasUnsentPlaces || repository.read(userId).hasPending { try await sync() }
+    }
+
     public func changed() {
         onState(.pending)
         schedule()
+    }
+
+    /// Never delays a sync that is already due.
+    public func placeChanged() {
+        if timer == nil { schedule(after: Self.placeDelay) }
     }
 
     public func clear() async throws {

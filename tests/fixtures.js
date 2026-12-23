@@ -13,3 +13,9 @@ export async function switchCommentary(page) {
     element.closest('.aliyah-panel').getAnimations({ subtree: true }).map(animation => animation.finished)));
   await button.click();
 }
+
+export async function chooseTheme(page, id) {
+  await page.locator('#choose-theme').click();
+  await page.locator(`[data-theme-choice="${id}"]`).click();
+  await page.locator('#theme-done').click();
+}

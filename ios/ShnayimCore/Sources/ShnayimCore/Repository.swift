@@ -85,13 +85,25 @@ public struct SentChanges: Sendable {
 }
 
 /// What the account holds. Profile values are nil or `.null` for settings it never saved.
+/// Progress and places are nil when nothing there changed since the last pull.
 public struct RemoteState: Sendable {
-    public var progress: [String: [String: Bool]]
+    public var progress: [String: [String: Bool]]?
     public var profile: [String: JSONValue]?
-    public init(progress: [String: [String: Bool]], profile: [String: JSONValue]?) {
+    public var places: [SavedPlace]?
+    public var revisions: Revisions
+    public init(progress: [String: [String: Bool]]?, profile: [String: JSONValue]?, places: [SavedPlace]? = nil, revisions: Revisions = Revisions()) {
         self.progress = progress
         self.profile = profile
+        self.places = places
+        self.revisions = revisions
     }
+}
+
+/// The account's counters, which move with every change to its progress or places.
+public struct Revisions: Equatable, Sendable {
+    public var progress: Int?
+    public var places: Int?
+    public init(progress: Int? = nil, places: Int? = nil) { self.progress = progress; self.places = places }
 }
 
 public final class Repository {
@@ -229,8 +241,10 @@ public final class Repository {
     @discardableResult
     public func acceptRemote(_ userId: String?, _ remote: RemoteState) throws -> StoredRecord {
         try change(userId) { record in
-            let remoteData = try? normalizeData(.object(["progress": .object(remote.progress.mapValues { .object($0.mapValues(JSONValue.bool)) })]))
-            record.data.progress = remoteData?.progress ?? [:]
+            if let progress = remote.progress {
+                let remoteData = try? normalizeData(.object(["progress": .object(progress.mapValues { .object($0.mapValues(JSONValue.bool)) })]))
+                record.data.progress = remoteData?.progress ?? [:]
+            }
             for (key, fields) in record.pending.progress {
                 let next = applyReadingPatch(record.data.progress[key], pendingChecks(fields))
                 record.data.progress[key] = next.isEmpty ? nil : next

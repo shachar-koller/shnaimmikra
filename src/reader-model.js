@@ -89,32 +89,80 @@ export const isMarked = (progress, patch) => Object.keys(patch).every(field => p
 const POSITION_PREFIX = 'shnaim-mikra-reader-position';
 const MODE_PREFIX = 'shnaim-mikra-reader-mode';
 const SESSION_KEY = 'shnaim-mikra-reader-session';
+const samePosition = (a, b) => ['aliyah', 'ref', 'part', 'end'].every(key => a[key] === b[key]);
 const ownerOf = owner => owner || 'guest';
 
 /**
  * Bookmarks live apart from progress, scoped to guest or account, then cycle and parsha.
- * What this page last wrote wins, so a failed write still holds for the current visit.
+ * Storage is shared with other tabs, so memory only holds what could not be written, for the current visit.
  */
 export function createReaderStore(getStorage = () => localStorage, getSessionStorage = () => sessionStorage) {
   const memory = new Map();
+  function keys(prefix) {
+    const found = new Set([...memory.keys()].filter(key => key.startsWith(prefix)));
+    try {
+      const storage = getStorage();
+      for (let index = 0; index < storage.length; index += 1) {
+        const key = storage.key(index);
+        if (key?.startsWith(prefix)) found.add(key);
+      }
+    } catch { /* Only this page's own places, then. */ }
+    return [...found];
+  }
   function read(key) {
     if (memory.has(key)) return memory.get(key);
     try { return getStorage().getItem(key); } catch { return null; }
   }
   function write(key, value) {
-    memory.set(key, value);
-    try { getStorage().setItem(key, value); return true; } catch { return false; }
+    try { getStorage().setItem(key, value); memory.delete(key); return true; }
+    catch { memory.set(key, value); return false; }
   }
   const positionKey = (owner, year, id) => `${POSITION_PREFIX}:${ownerOf(owner)}:${year}:${id}`;
+  // A place is its position, when they were there (`at`), and whether the account still needs it (`unsent`).
+  function place(key) {
+    try {
+      const saved = JSON.parse(read(key));
+      if (!saved || typeof saved !== 'object') return null;
+      return { position: cleanPosition(saved), at: Number.isFinite(saved.at) ? saved.at : 0, unsent: saved.unsent === true };
+    } catch { return null; }
+  }
+  const writePlace = (key, { position, at, unsent }) =>
+    write(key, JSON.stringify({ ...position, at, ...(unsent ? { unsent: true } : {}) }));
   return {
     clearMemory: () => memory.clear(),
     position(owner, year, id) {
-      const saved = read(positionKey(owner, year, id));
-      if (!saved) return startPosition();
-      try { return cleanPosition(JSON.parse(saved)); } catch { return startPosition(); }
+      return place(positionKey(owner, year, id))?.position ?? startPosition();
     },
-    savePosition(owner, year, id, position) {
-      return write(positionKey(owner, year, id), JSON.stringify(position));
+    savePosition(owner, year, id, position, now = Date.now()) {
+      return writePlace(positionKey(owner, year, id), { position, at: now, unsent: Boolean(owner) });
+    },
+    /** Places in this account that it hasn't received yet. */
+    unsentPlaces(owner) {
+      const prefix = `${POSITION_PREFIX}:${ownerOf(owner)}:`;
+      return keys(prefix).flatMap(key => {
+        const match = /^(\d{4}):(.+)$/.exec(key.slice(prefix.length));
+        const saved = match && place(key);
+        return saved?.unsent ? [{ year: Number(match[1]), id: match[2], at: saved.at, position: saved.position }] : [];
+      });
+    },
+    acknowledgePlaces(owner, sent) {
+      for (const { year, id, at, position } of sent) {
+        const key = positionKey(owner, year, id), saved = place(key);
+        // They may have read on while it was sending.
+        if (saved?.unsent && saved.at === at && samePosition(saved.position, position)) writePlace(key, { ...saved, unsent: false });
+      }
+    },
+    /**
+     * Takes the account's places, except where this device has one still to send. The account
+     * decides which reading was latest, so no two devices' clocks are ever compared. Returns the ones that moved.
+     */
+    acceptPlaces(owner, places, now = Date.now()) {
+      return places.filter(({ year, id, position: received }) => {
+        const key = positionKey(owner, year, id), saved = place(key), position = cleanPosition(received);
+        if (saved && (saved.unsent || samePosition(saved.position, position))) return false;
+        writePlace(key, { position, at: now, unsent: false });
+        return true;
+      });
     },
     mode(owner) {
       const saved = read(`${MODE_PREFIX}:${ownerOf(owner)}`);

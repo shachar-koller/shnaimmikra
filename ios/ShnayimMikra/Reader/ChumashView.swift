@@ -341,29 +341,34 @@ struct EndActions: View {
                 HStack(spacing: 8) {
                     ForEach([Reading.mikra1, .mikra2], id: \.self) { reading in
                         let done = progress[aliyahField(reading, index)] == true
-                        MarkButton(done: done, label: done ? "\(app.readingLabel(reading)) marked" : "Mark \(app.readingLabel(reading))") {
-                            reader.mark(mikraPatch(reading, index))
+                        MarkButton(done: done, label: done ? "\(app.readingLabel(reading)) marked" : "Mark \(app.readingLabel(reading))", canUnmark: true) {
+                            reader.toggle(reading)
                         }
                     }
                 }
-                note("Each marks one reading of this aliyah. To uncheck one, use the Tracker.")
+                note("Each marks one reading of this aliyah. Tap a marked one to uncheck it.")
             } else {
                 HStack(spacing: 14) {
                     ForEach(shnayimMikraReadings, id: \.self) { reading in
                         let on = progress[aliyahField(reading, index)] == true
-                        HStack(spacing: 5) {
-                            CheckBox(on: on, size: 18)
-                            Text(app.readingLabel(reading)).font(.footnote).foregroundStyle(palette.ink)
+                        Button { reader.toggle(reading) } label: {
+                            HStack(spacing: 5) {
+                                CheckBox(on: on, size: 18)
+                                Text(app.readingLabel(reading)).font(.footnote).foregroundStyle(palette.ink)
+                            }
+                            .frame(minHeight: 44)
                         }
-                        .accessibilityElement(children: .ignore)
-                        .accessibilityLabel("\(app.readingLabel(reading)) \(on ? "marked" : "not marked")")
+                        .buttonStyle(CheckPressStyle())
+                        .accessibilityLabel(app.readingLabel(reading))
+                        .accessibilityValue(on ? "Marked" : "Not marked")
+                        .accessibilityHint(on ? "Unchecks this reading" : "Checks this reading")
                     }
                 }
                 let done = isMarked(progress, aliyahCompletionPatch(index))
                 MarkButton(done: done, label: done ? "Aliyah complete" : "Mark aliyah complete") {
-                    reader.mark(aliyahCompletionPatch(index))
+                    reader.mark(aliyahCompletionPatch(index), undo: "\(aliyahNames[index]) marked complete")
                 }
-                note("Marks Mikra I, Mikra II and Targum for this aliyah only. To uncheck, use the Tracker.")
+                note("Marks Mikra I, Mikra II and Targum for this aliyah only. Tap one above to check or uncheck it alone.")
                 if app.commentaryOf(reader.location?.id ?? "") == .rashi {
                     note("Your tracker is showing \(app.readingLabel(.rashi)) for this parsha. Targum marks are saved separately and don’t change that choice.")
                 }
@@ -409,6 +414,7 @@ struct MarkButton: View {
     @Environment(\.palette) private var palette
     let done: Bool
     let label: String
+    var canUnmark = false
     let action: () -> Void
 
     var body: some View {
@@ -424,7 +430,7 @@ struct MarkButton: View {
             .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(done ? palette.readingOnLine : .clear))
         }
         .buttonStyle(PressableStyle())
-        .disabled(done)
+        .disabled(done && !canUnmark)
         .animation(.spring(response: 0.35, dampingFraction: 0.6), value: done)
     }
 }

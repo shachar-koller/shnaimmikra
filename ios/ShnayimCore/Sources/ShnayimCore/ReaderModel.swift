@@ -106,28 +106,85 @@ public func isMarked(_ progress: ParshaProgress?, _ patch: [String: Bool]) -> Bo
 
 /// Simple string settings the reader keeps on this device, such as UserDefaults.
 public protocol SettingsStore: AnyObject {
+    func keys(withPrefix prefix: String) -> [String]
     func string(forKey key: String) -> String?
     func set(_ value: String?, forKey key: String)
 }
 
+/// Where they were in a parsha, and when, in epoch milliseconds by the clock of whoever saved it.
+public struct SavedPlace: Equatable, Sendable {
+    public let year: Int
+    public let id: String
+    public let at: Int
+    public let position: ReaderPosition
+    public init(year: Int, id: String, at: Int, position: ReaderPosition) {
+        self.year = year
+        self.id = id
+        self.at = at
+        self.position = position
+    }
+}
+
 /// Bookmarks live apart from progress, scoped to guest or account, then cycle and parsha.
-/// They stay on this device, as on the web.
+/// An account's are marked unsent until it has them. The latest reading wins.
 public final class ReaderStore {
     private let store: SettingsStore
     public init(store: SettingsStore) { self.store = store }
 
     private func owner(_ owner: String?) -> String { owner ?? "guest" }
     private func positionKey(_ owner: String?, _ year: Int, _ id: String) -> String {
-        "shnaim-mikra-reader-position:\(self.owner(owner)):\(year):\(id)"
+        "\(placePrefix(owner))\(year):\(id)"
+    }
+    private func placePrefix(_ owner: String?) -> String { "shnaim-mikra-reader-position:\(self.owner(owner)):" }
+
+    private func place(_ key: String) -> (position: ReaderPosition, at: Int, unsent: Bool)? {
+        guard let saved = store.string(forKey: key), let json = try? JSON.parse(saved), json.object != nil else { return nil }
+        return (ReaderPosition.clean(json), json["at"]?.integer ?? 0, json["unsent"] == .bool(true))
+    }
+    private func write(_ key: String, _ position: ReaderPosition, at: Int, unsent: Bool) {
+        var object = position.json.object ?? [:]
+        object["at"] = JSONValue(at)
+        if unsent { object["unsent"] = .bool(true) }
+        store.set(JSON.string(.object(object)), forKey: key)
     }
 
     public func position(owner: String?, year: Int, id: String) -> ReaderPosition {
-        guard let saved = store.string(forKey: positionKey(owner, year, id)) else { return .start() }
-        return ReaderPosition.clean(try? JSON.parse(saved))
+        place(positionKey(owner, year, id))?.position ?? .start()
     }
 
-    public func savePosition(owner: String?, year: Int, id: String, _ position: ReaderPosition) {
-        store.set(JSON.string(position.json), forKey: positionKey(owner, year, id))
+    public func savePosition(owner: String?, year: Int, id: String, _ position: ReaderPosition,
+                             now: Int = Int(Date().timeIntervalSince1970 * 1000)) {
+        write(positionKey(owner, year, id), position, at: now, unsent: owner != nil)
+    }
+
+    /// Places in this account that it hasn't received yet.
+    public func unsentPlaces(owner: String) -> [SavedPlace] {
+        let prefix = placePrefix(owner)
+        return store.keys(withPrefix: prefix).sorted().compactMap { key in
+            guard let (year, id) = splitProgressKey(String(key.dropFirst(prefix.count))),
+                  let saved = place(key), saved.unsent else { return nil }
+            return SavedPlace(year: year, id: id, at: saved.at, position: saved.position)
+        }
+    }
+
+    public func acknowledgePlaces(owner: String, _ sent: [SavedPlace]) {
+        for item in sent {
+            let key = positionKey(owner, item.year, item.id)
+            // They may have read on while it was sending.
+            guard let saved = place(key), saved.unsent, saved.at == item.at, saved.position == item.position else { continue }
+            write(key, saved.position, at: saved.at, unsent: false)
+        }
+    }
+
+    /// Takes the account's places, except where this device has one still to send. The account
+    /// decides which reading was latest, so no two devices' clocks are ever compared. Returns the ones that moved.
+    public func acceptPlaces(owner: String, _ places: [SavedPlace]) -> [SavedPlace] {
+        places.filter { item in
+            let key = positionKey(owner, item.year, item.id)
+            if let saved = place(key), saved.unsent || saved.position == item.position { return false }
+            write(key, item.position, at: item.at, unsent: false)
+            return true
+        }
     }
 
     public func mode(owner: String?) -> ReaderMode {
@@ -142,6 +199,7 @@ public final class ReaderStore {
 public final class MemorySettingsStore: SettingsStore {
     public var values: [String: String] = [:]
     public init() {}
+    public func keys(withPrefix prefix: String) -> [String] { values.keys.filter { $0.hasPrefix(prefix) } }
     public func string(forKey key: String) -> String? { values[key] }
     public func set(_ value: String?, forKey key: String) { values[key] = value }
 }

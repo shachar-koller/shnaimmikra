@@ -50,6 +50,16 @@ struct TrackerView: View {
                             ShabbosCard(rows: rows, inThisCycle: inThisCycle)
                         }
                         .fixedSize(horizontal: false, vertical: true)
+                        let catchUp = app.catchUp
+                        if !catchUp.isEmpty {
+                            CatchUpCard(rows: catchUp, selected: item.id) { id in
+                                withAnimation(.snappy) {
+                                    app.select(id)
+                                    // The checklist to finish is at the top of the page.
+                                    proxy.scrollTo("top", anchor: .top)
+                                }
+                            }
+                        }
                         CycleCard(rows: rows, item: item, weeklyRows: inThisCycle ? weeklyRows : [])
                     }
                     .padding(.top, 16)
@@ -72,6 +82,86 @@ struct TrackerView: View {
         }
         .background(palette.page)
         .task(id: item.id) { app.reader.preload(item.id) }
+    }
+}
+
+/// Past parshiyos still to finish (.catch-up).
+struct CatchUpCard: View {
+    @Environment(AppModel.self) private var app
+    @Environment(\.palette) private var palette
+    let rows: [ParshaRow]
+    let selected: String
+    let choose: (String) -> Void
+    @State private var open = false
+    private static let shown = 3
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Text("\(rows.count) to catch up")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(palette.ink)
+                    .contentTransition(.numericText())
+                    .accessibilityAddTraits(.isHeader)
+                Spacer()
+                if rows.count > Self.shown {
+                    Button(open ? "Show fewer" : "Show all") { withAnimation(.snappy) { open.toggle() } }
+                        .font(.footnote)
+                        .underline()
+                        .foregroundStyle(palette.accent)
+                        .frame(minHeight: 44)
+                }
+            }
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 130), spacing: 6)], spacing: 6) {
+                ForEach(open ? rows : Array(rows.prefix(Self.shown))) { row in
+                    let progress = app.state(row.id), count = steps(progress)
+                    let status = count > 0 ? "\(count)/3" : aliyahSteps(progress) > 0 ? "Started" : ""
+                    Button { choose(row.id) } label: {
+                        HStack(spacing: 6) {
+                            Text(app.titleName(row.names))
+                                .foregroundStyle(palette.ink)
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.8)
+                            Spacer(minLength: 0)
+                            Text(status).font(.caption.monospacedDigit()).foregroundStyle(palette.muted)
+                        }
+                        .font(.footnote.weight(.medium))
+                        .padding(.horizontal, 12)
+                        .frame(minHeight: 44)
+                        .background(row.id == selected ? palette.selected : palette.readingBackground, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(palette.readingLine))
+                    }
+                    .buttonStyle(PressableStyle())
+                    .accessibilityLabel("\(app.titleName(row.names)), \(status.isEmpty ? "not started" : status)")
+                    .accessibilityAddTraits(row.id == selected ? .isSelected : [])
+                }
+            }
+        }
+        .card(EdgeInsets(top: 10, leading: 14, bottom: 12, trailing: 14))
+    }
+}
+
+/// "Mikra I cleared", with a way back.
+struct UndoToast: View {
+    @Environment(\.palette) private var palette
+    let message: String
+    let action: () -> Void
+
+    var body: some View {
+        HStack(spacing: 4) {
+            Text(message).lineLimit(2)
+            Button(action: action) {
+                Text("Undo").fontWeight(.bold).underline().padding(.horizontal, 10).frame(minHeight: 44)
+            }
+            .buttonStyle(PressableStyle())
+        }
+        .font(.subheadline)
+        .foregroundStyle(palette.onAccent)
+        .padding(.leading, 16)
+        .padding(.trailing, 6)
+        .background(palette.accent, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .shadow(color: .black.opacity(0.2), radius: 8, y: 4)
+        .padding(.horizontal, 16)
     }
 }
 
