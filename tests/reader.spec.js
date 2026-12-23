@@ -1,7 +1,7 @@
 import { test, expect } from '@playwright/test';
 import { mockAccount } from './account-helper.js';
 import { chooseTheme } from './fixtures.js';
-import { mockText, parshaFixture, positionKey, targumWord, torahWord, touchStroke } from './reader-fixtures.js';
+import { rashiWord, mockText, parshaFixture, positionKey, targumWord, torahWord, touchStroke } from './reader-fixtures.js';
 
 const GUEST_KEY = 'shnaim-mikra-v1';
 const progressOf = (page, id = 'Noach', year = 5787) => page.evaluate(([key, entry]) =>
@@ -26,11 +26,13 @@ const verseTop = (page, ref, part = 'first') => page.evaluate(([verse, name]) =>
   return element.getBoundingClientRect().top - document.querySelector('.reader-bar').getBoundingClientRect().bottom;
 }, [ref, part]);
 
+const noOverflow = page => page.evaluate(() => document.documentElement.scrollWidth <= innerWidth);
+
 let text;
 
 /** The tracker fetches its parsha early, so a test that changes that response starts again without it. */
 async function coldStart(page) {
-  await page.evaluate(() => caches.delete('chumash-text-v1'));
+  await page.evaluate(() => caches.delete('chumash-text-v2'));
   await page.reload();
 }
 
@@ -114,7 +116,7 @@ test.describe('the three modes', () => {
     const raw = parshaFixture('Noach');
     raw.torah[0] = ['1:1', '<img src=x onerror="window.injected=1">'];
     raw.onkelos[0] = ['1:1', [['script', 'window.injected=2'], ['note', '<b>bold</b>']]];
-    await page.route('**/chumash/v1/noach.json', route => route.fulfill({ json: raw }));
+    await page.route('**/chumash/v2/noach.json', route => route.fulfill({ json: raw }));
     await coldStart(page);
     await page.locator('#chumash').click();
     await expect(page.locator('.pasuk').first()).toContainText('<img src=x');
@@ -123,7 +125,7 @@ test.describe('the three modes', () => {
   });
 
   test('a pasuk missing on one side says so, and no other pasuk takes its place', async ({ page }) => {
-    await page.route('**/chumash/v1/noach.json', route => route.fulfill({ json: parshaFixture('Noach', { missingTargum: ['1:2'], missingTorah: ['1:3'] }) }));
+    await page.route('**/chumash/v2/noach.json', route => route.fulfill({ json: parshaFixture('Noach', { missingTargum: ['1:2'], missingTorah: ['1:3'] }) }));
     await coldStart(page);
     await page.locator('#chumash').click();
     const groups = page.locator('.flow .pasuk');
@@ -660,40 +662,44 @@ test.describe('completion', () => {
     expect(await progressOf(page)).toEqual({});
   });
 
-  test('cards and flow mark exactly this aliyah’s three fields, once, and keep the peirush', async ({ page }) => {
+  test('completing an aliyah marks what the choice shows, once, and never anything else', async ({ page }) => {
     await page.evaluate(([key]) => {
       const saved = JSON.parse(localStorage.getItem(key) || '{"progress":{}}');
-      saved.progress['5787:Noach'] = { rashi_1: true, rashi_2: true, rashi_3: true };
+      saved.progress['5787:Noach'] = { onkelos_1: true, onkelos_2: true, onkelos_3: true };
       saved.progress['5787:Bereshit'] = { mikra1_1: true };
       localStorage.setItem(key, JSON.stringify(saved));
     }, [GUEST_KEY]);
     await page.reload();
     await page.locator('#chumash').click();
-    await page.locator('#reader-aliyah-1').click();
-    await expect(page.locator('.reader-note').filter({ hasText: 'Your tracker is showing Rashi' })).toBeVisible();
-    await page.locator('#reader-complete').scrollIntoViewIfNeeded();
-    await expect(page.locator('.reader-end')).toContainText('Marks Mikra I, Mikra II and Targum for this aliyah only.');
+    await page.locator('#reader-commentary').selectOption('rashi');
+    await page.locator('#reader-aliyah-3').click();
+    await expect(page.locator('.reader-end')).toContainText('Marks Mikra I, Mikra II and Rashi for this aliyah only.');
     await page.locator('#reader-complete').click();
     await expect(page.locator('#reader-complete')).toHaveText('Aliyah complete');
     await expect(page.locator('#reader-complete')).toBeFocused();
     await expect(page.locator('#reader-complete')).toHaveAttribute('aria-disabled', 'true');
-    await expect(page.locator('#announcement')).toContainText('Sheni marked complete');
-    const expected = { rashi_1: true, rashi_2: true, rashi_3: true, mikra1_2: true, mikra2_2: true, onkelos_2: true };
+    await expect(page.locator('#announcement')).toContainText('marked complete: Mikra I, Mikra II and Rashi');
+    const expected = { onkelos_1: true, onkelos_2: true, onkelos_3: true, mikra1_4: true, mikra2_4: true, rashi_4: true };
     expect(await progressOf(page)).toEqual(expected);
-
     await page.locator('#reader-complete').click({ force: true });
     await page.locator('#reader-complete').click({ force: true });
     expect(await progressOf(page)).toEqual(expected);
     expect(await progressOf(page, 'Bereshit')).toEqual({ mikra1_1: true });
     await expect(page.locator('.reader-status li.on')).toHaveCount(3);
-    await expect(page.locator('#reader-aliyah-1'), 'marking does not move on by itself').toHaveAttribute('aria-current', 'true');
+    await expect(page.locator('#reader-aliyah-3'), 'marking does not move on by itself').toHaveAttribute('aria-current', 'true');
 
-    // The tracker's own rule still decides: three rashi to one targum keeps Rashi showing.
+    // The strip and the tracker count the same commentary.
+    await expect(page.locator('#reader-aliyah-3')).toHaveAccessibleName(/3 of 3|complete/i);
+    await expect(page.locator('#reader-aliyah-0')).not.toHaveAccessibleName(/1 of 3|complete/i);
+    await page.locator('#reader-commentary').selectOption('both');
+    await expect(page.locator('.reader-status li')).toHaveCount(4);
+    await expect(page.locator('#reader-complete')).toHaveText('Mark aliyah complete');
+    expect(await progressOf(page), 'choosing marks nothing').toEqual(expected);
+
     await page.locator('#tracker').click();
     await page.locator('[data-parsha="Noach"]').click();
-    await expect(page.locator('[data-expand="rashi"]')).toBeVisible();
-    await expect(page.locator('#reading-mikra1')).toHaveAttribute('aria-checked', 'mixed');
-    await expect(page.locator('#reading-rashi')).toHaveAttribute('aria-checked', 'mixed');
+    await expect(page.locator('#expand-onkelos .reading-count')).toHaveText('3 of 7 aliyos');
+    await expect(page.locator('#expand-rashi .reading-count')).toHaveText('1 of 7 aliyos');
   });
 
   test('targum marks show in the tracker, and completing every aliyah completes the parsha', async ({ page }) => {
@@ -713,6 +719,7 @@ test.describe('completion', () => {
   test('completion through a signed-in account is a sparse write of the three fields', async ({ page }) => {
     const account = await mockAccount(page, { initialRows: [{ year: 5787, parsha_id: 'Noach', rashi_1: true }] });
     await page.locator('#chumash').click();
+    await page.locator('#reader-commentary').selectOption('onkelos');
     await page.locator('#reader-complete').click();
     await expect.poll(() => account.getRows().find(row => row.parsha_id === 'Noach').onkelos_1).toBe(true);
     const row = account.getRows().find(item => item.parsha_id === 'Noach');
@@ -781,15 +788,15 @@ test.describe('loading and offline', () => {
   });
 
   test('a page that is not text, or text for another parsha, is reported and not cached', async ({ page }) => {
-    await page.route('**/chumash/v1/noach.json', route => route.fulfill({ contentType: 'text/html', body: '<!doctype html><title>App</title>' }));
-    await page.route('**/chumash/v1/vayera.json', route => route.fulfill({ json: parshaFixture('Noach') }));
+    await page.route('**/chumash/v2/noach.json', route => route.fulfill({ contentType: 'text/html', body: '<!doctype html><title>App</title>' }));
+    await page.route('**/chumash/v2/vayera.json', route => route.fulfill({ json: parshaFixture('Noach') }));
     await coldStart(page);
     await page.locator('#chumash').click();
     await expect(page.locator('#reader-error')).toContainText('couldn’t be read');
     await page.locator('#reader-parsha').selectOption('Vayera');
     await expect(page.locator('#reader-error')).toContainText('couldn’t be read');
     await expect(page.locator('#panel-chumash h1')).toHaveText('Parshas Vayeira');
-    expect(await page.evaluate(async () => (await (await caches.open('chumash-text-v1')).keys()).length)).toBe(0);
+    expect(await page.evaluate(async () => (await (await caches.open('chumash-text-v2')).keys()).length)).toBe(0);
   });
 
   test('offline, opened text stays readable and unopened text says it is not saved', async ({ page, context }) => {
@@ -811,7 +818,7 @@ test.describe('loading and offline', () => {
     await page.locator('#reader-parsha').selectOption('Vayera');
     await expect(page.locator('.flow')).toBeVisible();
     await expect(page.locator('.reader-credit')).toContainText('saved on this device');
-    expect(await page.evaluate(async () => (await (await caches.open('chumash-text-v1')).keys()).length)).toBe(2);
+    expect(await page.evaluate(async () => (await (await caches.open('chumash-text-v2')).keys()).length)).toBe(2);
   });
 
   test('text saved on the device loads after a reload without another request', async ({ page }) => {
@@ -846,8 +853,6 @@ test.describe('double weeks', () => {
 });
 
 test.describe('layout and access', () => {
-  const noOverflow = page => page.evaluate(() => document.documentElement.scrollWidth <= innerWidth);
-
   test('a small screen and long verses fit in every theme, with controls clear of the bar', async ({ page }) => {
     test.slow(); // Walks every theme through every reader mode.
     await page.setViewportSize({ width: 320, height: 568 });
@@ -921,11 +926,11 @@ test.describe('layout and access', () => {
     await expect(page.locator('.flow')).toBeVisible();
     await page.locator('#reader-parsha').focus();
     const order = [];
-    for (let press = 0; press < 11; press += 1) {
+    for (let press = 0; press < 12; press += 1) {
       await page.keyboard.press('Tab');
       order.push(await page.evaluate(() => document.activeElement.id));
     }
-    expect(order).toEqual([0, 1, 2, 3, 4, 5, 6].map(index => `reader-aliyah-${index}`).concat('reader-mode-cards', 'reader-mode-flow', 'reader-mode-classic', 'reader-check-mikra1'));
+    expect(order).toEqual([0, 1, 2, 3, 4, 5, 6].map(index => `reader-aliyah-${index}`).concat('reader-mode-cards', 'reader-mode-flow', 'reader-mode-classic', 'reader-commentary', 'reader-check-mikra1'));
   });
 
   test('arrow keys turn cards in the direction of the buttons, but not from a menu or in flow', async ({ page }) => {
@@ -986,4 +991,74 @@ test.describe('layout and access', () => {
     await page.locator('#reader-next').click();
     expect(await page.locator('#reader-card').evaluate(element => element.getAnimations().length)).toBeGreaterThan(0);
   });
+});
+
+test.describe('rashi', () => {
+  const choose = (page, choice) => page.locator('#reader-commentary').selectOption(choice);
+
+  test('each choice shows its own readings in order, and classic stays torah only', async ({ page }) => {
+    await page.locator('#chumash').click();
+    await mode(page, 'cards');
+    const parts = () => page.locator('.pasuk [data-part]').evaluateAll(elements => elements.map(element => element.dataset.part));
+    expect(await parts()).toEqual(['first', 'targum', 'second']);
+    await choose(page, 'rashi');
+    await expect.poll(parts).toEqual(['first', 'rashi', 'second']);
+    await expect(page.locator('#reader-commentary')).toBeFocused();
+    await expect(page.locator('#announcement')).toHaveText('Showing Rashi');
+    const rashi = page.locator('.pasuk [data-part="rashi"]');
+    await expect(rashi.locator('p[lang="he"][dir="rtl"]')).toHaveCount(2);
+    await expect(rashi.locator('p').first()).toContainText(rashiWord('1:1'));
+    await choose(page, 'both');
+    await expect.poll(parts).toEqual(['first', 'targum', 'rashi', 'second']);
+    await page.locator('#reader-next').click();
+    await expect(rashi).toHaveText('No Rashi on this pasuk.');
+    await mode(page, 'classic');
+    await expect(page.locator('#reader-commentary')).toHaveCount(0);
+    await expect(page.locator('#panel-chumash')).not.toContainText('רשי-');
+  });
+
+  test('changing the choice keeps the pasuk, and a place in rashi survives a reload', async ({ page }) => {
+    await page.locator('#chumash').click();
+    await choose(page, 'rashi');
+    await scrollToVerse(page, '1:3', 'rashi');
+    await expect.poll(() => savedPosition(page)).toMatchObject({ ref: '1:3', part: 'rashi', commentary: 'rashi' });
+    await choose(page, 'onkelos');
+    await expect.poll(async () => Math.abs(await verseTop(page, '1:3', 'targum'))).toBeLessThanOrEqual(12);
+    await choose(page, 'rashi');
+    await expect.poll(async () => Math.abs(await verseTop(page, '1:3', 'rashi'))).toBeLessThanOrEqual(12);
+    await page.reload();
+    await expect(page.locator('#reader-commentary')).toHaveValue('rashi');
+    await expect.poll(async () => Math.abs(await verseTop(page, '1:3', 'rashi'))).toBeLessThanOrEqual(12);
+    await page.locator('#tracker').click();
+    await expect(page.locator('#reading-rashi')).toHaveCount(1);
+  });
+
+  test('another peirush never gets rashi’s words', async ({ page }) => {
+    await page.locator('#settings').click();
+    await page.getByLabel('Peirush', { exact: true }).fill('Ramban');
+    await page.locator('#chumash').click();
+    await expect(page.locator('#reader-commentary option')).toHaveText(['Targum', 'Ramban', 'Both']);
+    await choose(page, 'rashi');
+    await expect(page.locator('[data-part="rashi"]').first()).toHaveText('Ramban: use your own sefer.');
+    await expect(page.locator('#panel-chumash')).not.toContainText('רשי-');
+  });
+
+  for (const width of [320, 390]) {
+    test(`a long rashi is shown whole and nothing scrolls sideways at ${width}px`, async ({ page }) => {
+      await page.setViewportSize({ width, height: 800 });
+      await page.locator('#chumash').click();
+      await page.evaluate(() => { document.documentElement.dataset.textSize = 'larger'; });
+      await choose(page, 'both');
+      await page.locator('#reader-aliyah-1').click();
+      expect(await noOverflow(page)).toBe(true);
+      await mode(page, 'cards');
+      await page.locator('#reader-next').click();
+      const long = page.locator('.pasuk [data-part="rashi"] p').first();
+      await expect(long).toContainText(rashiWord('1:6'));
+      expect(await long.evaluate(element => element.scrollHeight - element.clientHeight)).toBeLessThanOrEqual(1);
+      expect(await long.evaluate(element => element.clientHeight)).toBeGreaterThan(800);
+      await expect(page.locator('#reader-next')).toBeInViewport();
+      expect(await noOverflow(page)).toBe(true);
+    });
+  }
 });

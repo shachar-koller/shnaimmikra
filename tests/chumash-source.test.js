@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { assertContinuous, parseOnkelosVerse, parseRange, parseTorahVerse, refsInRange, trackerId } from '../scripts/chumash-source.mjs';
+import { assertContinuous, parseOnkelosVerse, parseRange, parseRashiComments, parseTorahVerse, refsInRange, trackerId } from '../scripts/chumash-source.mjs';
 
 test('layout padding and footnotes go; thin spaces, vocalization and cantillation stay', () => {
   assert.deepEqual(parseTorahVerse('וַיְהִי־עֶ֥רֶב&thinsp;<b>׀</b> אֶחָֽד׃'), ['וַיְהִי־עֶ֥רֶב ', ['bold', '׀'], ' אֶחָֽד׃']);
@@ -31,6 +31,14 @@ test('markup nobody has reviewed stops the build', () => {
 test('onkelos variants become quiet notes without changing the words', () => {
   assert.equal(parseOnkelosVerse('בְּקַדְמִין בְּרָא'), 'בְּקַדְמִין בְּרָא');
   assert.deepEqual(parseOnkelosVerse("מִן (נ''י אֲרֵי) יָת"), ['מִן ', ['note', "(נ''י אֲרֵי)"], ' יָת']);
+});
+
+test('each comment of rashi stands alone, with its opening words and sources told apart', () => {
+  assert.deepEqual(parseRashiComments('<b>בראשית.</b> אָמַר (תהלים קי\u05f4א) כֹּחַ'), [[['bold', 'בראשית.'], ' אָמַר ', ['note', '(תהלים קי\u05f4א)'], ' כֹּחַ']]);
+  assert.equal(parseRashiComments('<b>א.</b> אָמַר: <b>ב.</b> אָמַר:').length, 2, 'two run into one slot');
+  assert.equal(parseRashiComments('אָמַר (כְּלוֹמַר כָּךְ) לוֹ')[0], 'אָמַר (כְּלוֹמַר כָּךְ) לוֹ', 'vocalized brackets are his own words');
+  assert.throws(() => parseRashiComments('<i>א</i>'), /Unrecognized/);
+  assert.throws(() => parseRashiComments('<b>א'), /Unbalanced/);
 });
 
 test('all three spellings of an aliyah range parse, and a wrong book is refused', () => {

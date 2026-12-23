@@ -106,6 +106,7 @@ final class WebParityTests: XCTestCase {
         let data = try normalizeData(fixture["normalized"]!)
         let now = ISO8601DateFormatter.withFractions.date(from: "2026-11-08T10:20:30.456Z")!
         XCTAssertEqual(progressText(data, name: { fixName($0, data.preferences.naming) }, now: now), fixture["progressText"]!.string!)
+        XCTAssertEqual(progressText(data, name: { fixName($0, data.preferences.naming) }, now: now, picked: { _, _ in .both }), fixture["progressTextBoth"]!.string!)
     }
 
     func testThemesMatchTheWebList() {

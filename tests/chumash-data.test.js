@@ -67,6 +67,23 @@ test('every verse has vocalized torah with cantillation and vocalized targum', (
   assert.equal(cantillated, verses.length);
 });
 
+test('rashi is whole: every comment is there, vocalized, and starts with the words it explains', () => {
+  const verses = parshiyos.flatMap(parsha => parsha.aliyot.flatMap(aliyah => aliyah.verses));
+  const comments = verses.flatMap(verse => verse.rashi || []);
+  // A pasuk with no entry reads as having no Rashi, so lost text would otherwise look normal.
+  assert.equal(verses.filter(verse => verse.rashi).length, 3902);
+  assert.equal(comments.length, 7850);
+  assert.equal([...raw.values()].reduce((sum, file) => sum + file.rashi.length, 0), 3902, 'none falls outside its parsha');
+  for (const comment of comments) assert.doesNotMatch(plain(comment), /[<>&{}\u200e\u200f]/);
+  // The few without vowels were missing from this edition, or only name a source.
+  assert.ok(comments.filter(comment => /[ְ-ׂ]/.test(plain(comment))).length > 7800);
+  const letters = text => text.replace(/[^א-ת ]/g, '');
+  const find = (id, ref) => parshiyos.find(parsha => parsha.id === id).aliyot.flatMap(aliyah => aliyah.verses).find(verse => verse.ref === ref).rashi;
+  assert.match(letters(plain(find('Bereshit', '1:1')[0])), /^בראשית אמר רבי יצחק/);
+  assert.equal(find('Bereshit', '1:3'), null);
+  assert.ok(find('Vaera', '8:28'), 'a comment the main edition is missing');
+});
+
 test('known verses sit where they belong, in both languages', () => {
   const verse = (id, aliyah, ref) => parshiyos.find(parsha => parsha.id === id).aliyot[aliyah].verses.find(candidate => candidate.ref === ref);
   const letters = text => text.replace(/[^א-ת ]/g, '');
@@ -96,4 +113,6 @@ test('the manifest records its sources and licenses', async () => {
   assert.equal(manifest.sources.torah.title, 'Miqra according to the Masorah');
   assert.equal(manifest.sources.torah.license, 'CC-BY-SA');
   assert.equal(manifest.sources.onkelos.license, 'Public Domain');
+  assert.equal(manifest.sources.rashi.license, 'Public Domain');
+  assert.equal(manifest.sources.rashiGaps.license, 'Public Domain');
 });

@@ -1,5 +1,11 @@
 # Chumash tab implementation brief
 
+> **Since this was written:** Cards and Flow show Targum Onkelos, Rashi, or both between the
+> two readings of Mikra, chosen per parsha beside the reading modes and shared with the tracker.
+> “Mark aliyah complete” marks exactly what that choice shows, and changing the choice never
+> changes a mark. A parsha is done when one commentary has all seven aliyos. Classic is still
+> Torah only. Where this differs from what follows, this note is the current behavior.
+
 ## Objective
 
 Replace the Chumash placeholder with a Hebrew reader offering three modes: **Cards**, **Flow**, and **Classic**. They are views of the same reading session, sharing the selected parsha, aliyah, and current pasuk.

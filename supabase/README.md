@@ -36,6 +36,12 @@ explicitly choose to keep progress in their browser.
    with the same owner-only policies, and two counters on `profiles` that triggers
    move with every change to an account's progress or places. The new app asks for
    these, so syncing fails without them. Older apps are unaffected.
+9. Run `supabase/migrations/20261223180000_rashi_reading.sql` before deploying the app
+   that shows Rashi. It lets a place be in Rashi, adds the nullable
+   `reader_places.commentary` column for the choice made for a parsha, and lets the
+   account's default be both. The new app asks for that column, so syncing fails
+   without it. Older apps keep working, but one that receives `both` or a place in
+   Rashi falls back to its own default.
 
 ## 2. Wire the app
 
@@ -106,6 +112,8 @@ Sign-in is Google-only — no other providers are wired.
 - Reading places sync per parsha. The latest reading wins by the time it happened,
   not the time it uploaded. Devices send how long ago that was, and `keep_latest_place`
   works out the time by the server's clock, so a device with a wrong clock does no harm.
+- The Targum, Rashi or both choice for a parsha travels with its place. Only a device
+  where it was just picked sends it, so reading on elsewhere doesn't undo it.
 - Confirmed reset requests survive network failures and retry on reconnect. See
   [the root README](../README.md) for retry, import, and backup behavior.
 

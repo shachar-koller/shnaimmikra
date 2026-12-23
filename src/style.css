@@ -6,6 +6,14 @@
   font-display: swap;
   unicode-range: U+0307-0308, U+0590-05FF, U+200C-2010, U+20AA, U+25CC, U+FB1D-FB4F;
 }
+/* The words Rashi quotes. A drawn bold, since a synthetic one blurs the nikud. */
+@font-face {
+  font-family: 'Reader Hebrew';
+  src: url('/fonts/noto-serif-hebrew-hebrew-700-normal.woff2') format('woff2');
+  font-weight: 700;
+  font-display: swap;
+  unicode-range: U+0307-0308, U+0590-05FF, U+200C-2010, U+20AA, U+25CC, U+FB1D-FB4F;
+}
 @font-face {
   font-family: 'Frank Ruhl Libre';
   src: url('/fonts/frank-ruhl-libre-hebrew.woff2') format('woff2');
@@ -1044,7 +1052,10 @@ main { min-width: 0; }
 
 .text-action { color: var(--green); text-decoration: underline; text-underline-offset: 3px; min-height: 44px; font-size: 0.8125rem; }
 .aliyah-note { font-size: 0.75rem; color: var(--muted); margin-bottom: 10px; line-height: 1.5; }
-.switch-commentary { display: block; margin-left: 26px; padding: 0 6px; text-align: left; overflow-wrap: anywhere; }
+.commentary-choice { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; margin-left: 26px; padding: 6px; color: var(--muted); font-size: 0.8125rem; }
+.commentary-options { display: flex; min-width: 0; padding: 2px; border-radius: 9px; background: var(--tilebg); }
+.commentary-option { min-width: 0; min-height: 40px; padding: 4px 12px; border-radius: 7px; color: var(--soft-ink); font-weight: 500; overflow-wrap: anywhere; }
+.commentary-option[aria-pressed='true'] { background: var(--green); color: var(--on-accent); }
 .weekly-detail { font-size: 0.75rem; color: var(--soft-ink); margin-top: 6px; overflow-wrap: anywhere; animation: rise-in var(--med) var(--ease-out); }
 .browsing { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 0 12px; padding: 0 6px; margin-bottom: -10px; font-size: 0.8125rem; color: var(--muted); animation: rise-in var(--med) var(--ease-out); }
 
@@ -1606,6 +1617,13 @@ footer .warn { color: var(--warning); }
 .reader-modes { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); gap: 2px; padding: 2px; border-radius: 9px; background: var(--tilebg); }
 .reader-mode { min-height: 36px; min-width: 58px; padding: 4px 8px; border-radius: 7px; color: var(--soft-ink); font-size: 0.8125rem; font-weight: 500; transition: background-color var(--fast) ease, color var(--fast) ease; }
 .reader-mode[aria-pressed='true'] { background: var(--green); color: var(--on-accent); }
+/* Like the title, a small label with the native picker sitting invisibly over it. */
+.reader-commentary { position: relative; display: flex; align-items: center; gap: 2px; min-width: 0; min-height: 40px; margin-inline-end: auto; padding: 4px 6px 4px 10px; border: 1px solid var(--line); border-radius: 9px; background: var(--card); color: var(--ink); font-size: 0.8125rem; font-weight: 600; }
+.reader-commentary span { overflow: hidden; max-width: 9em; text-overflow: ellipsis; white-space: nowrap; }
+.reader-commentary svg { width: 14px; height: 14px; }
+.reader-commentary:has(select:focus-visible) { outline: 2px solid var(--ink); outline-offset: 2px; }
+.reader-commentary select { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; border: 0; color: var(--ink); background: var(--card); font-size: 1rem; cursor: pointer; }
+.reader-commentary select:focus-visible { outline: none; }
 .reader-location { color: var(--muted); font-size: 0.75rem; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .reader-progress { appearance: none; display: block; flex: 0 0 100%; width: 100%; height: 4px; border: 0; border-radius: 999px; overflow: hidden; background: var(--track); color: var(--barfill); }
 .reader-progress::-webkit-progress-bar { background: var(--track); border-radius: inherit; }
@@ -1618,9 +1636,13 @@ footer .warn { color: var(--warning); }
 .pasuk-ref, .peek-pasuk-ref { color: var(--soft-ink); font-size: 0.8125rem; font-weight: 650; font-variant-numeric: tabular-nums; text-align: end; }
 .pasuk-ref [lang='he'], .peek-pasuk-ref [lang='he'] { font-size: 0.9375rem; }
 .pasuk-part, .peek-pasuk-part { padding-top: 10px; }
-/* Targum sits on a soft band, so the two Torah readings around it are easy to tell apart. */
-.pasuk-part-targum, .peek-pasuk-part-targum { margin: 10px -10px 0; padding: 8px 10px 10px; border-radius: 12px; background: var(--tilebg); }
+/* The commentary sits on a soft band, so the two Torah readings around it are easy to tell apart. */
+:is(.pasuk-part-targum, .peek-pasuk-part-targum, .pasuk-part-rashi, .peek-pasuk-part-rashi) { margin: 10px -10px 0; padding: 8px 10px 10px; border-radius: 12px; background: var(--tilebg); }
 .pasuk-part-targum .pasuk-text, .peek-pasuk-part-targum .peek-pasuk-text { font-size: calc(var(--reader-size) * .92); }
+/* No cantillation to clear, and far more of it, so Rashi is set smaller and closer. */
+.pasuk-part-rashi .pasuk-text, .peek-pasuk-part-rashi .peek-pasuk-text { font-size: calc(var(--reader-size) * .84); line-height: 1.75; }
+:is(.pasuk-part-rashi, .peek-pasuk-part-rashi) p + p { margin-top: 8px; }
+.pasuk-none, .peek-pasuk-none { color: var(--muted); font-size: 0.8125rem; text-align: end; }
 .pasuk-label, .peek-pasuk-label { display: block; color: var(--muted); font-size: 0.6875rem; font-weight: 600; text-align: end; }
 /* Cantillation sits above and below the line, so the line height is what keeps it clear. */
 .pasuk-text, .peek-pasuk-text, .classic-text { font-family: var(--reader-font); font-size: var(--reader-size); line-height: 2; color: var(--ink); overflow-wrap: break-word; }
@@ -1703,6 +1725,7 @@ html:has(.reader-card-deck), body:has(.reader-card-deck) { overflow-x: clip; }
   .reader-card, .reader-end { padding: 20px 24px; }
 }
 @media (max-width: 600px) {
+  .reader-bar:has(.reader-commentary) .reader-location-context { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0, 0, 0, 0); }
   /* The tab bar already says where you are, and this line is worth more as text. */
   .page:has(.reader-view) .topbar { display: none; }
 }

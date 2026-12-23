@@ -61,5 +61,6 @@ writeFileSync(out, JSON.stringify({
   dates: [[dayNumber(new Date(2026, 10, 14)), formatGregorianDate(new Date(2026, 10, 14)), formatGregorianDate(new Date(2026, 10, 14), true)]],
   messy, normalized, backup, restored: parseBackup(backup), summary: backupSummary(normalized), backupErrors,
   progressText: progressText(normalized, id => fixName(id, normalized.naming), now),
+  progressTextBoth: progressText(normalized, id => fixName(id, normalized.naming), now, () => 'both'),
 }, null, 1) + '\n');
 console.log('Wrote web parity fixture.');

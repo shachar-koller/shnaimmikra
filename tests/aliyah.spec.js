@@ -1,6 +1,6 @@
 import { test, expect } from '@playwright/test';
 import { mockAccount } from './account-helper.js';
-import { checkedReadings, switchCommentary, chooseTheme } from './fixtures.js';
+import { checkedReadings, chooseCommentary, chooseTheme } from './fixtures.js';
 
 test.beforeEach(async ({ page }) => {
   await page.clock.setFixedTime(new Date('2026-10-11T12:00:00Z'));
@@ -52,54 +52,74 @@ test('the reading checkbox marks a partial reading complete, then clears it', as
   await expect(page.locator('#undo-status, #undo-reading')).toHaveCount(0);
 });
 
-test('switching carries the checks over, and they count toward completion', async ({ page }) => {
+test('changing the choice leaves every check where it was, and a parsha needs one commentary throughout', async ({ page }) => {
   await page.locator('#reading-mikra1').click();
   await page.locator('#reading-mikra2').click();
   await page.locator('#expand-onkelos').click();
   for (const index of [0, 1, 2]) await page.locator(`#aliyah-onkelos-${index}`).click();
-  await switchCommentary(page);
-  // The open checklist follows the switch instead of folding away.
+  await chooseCommentary(page, 'rashi');
+  // The open checklist follows the choice instead of folding away.
   await expect(page.locator('#aliyos-rashi')).toBeVisible();
   await expect(page.locator('#reading-onkelos')).toHaveCount(0);
-  await expect(page.locator('#expand-rashi .reading-count')).toHaveText('3 of 7 aliyos');
-  await expect(page.locator('#aliyah-rashi-2')).toHaveAttribute('aria-checked', 'true');
+  await expect(page.locator('#expand-rashi .reading-count')).toHaveText('Not started');
   const stored = () => page.evaluate(() => JSON.parse(localStorage.getItem('shnaim-mikra-v1')).progress['5787:Noach']);
-  expect(await stored()).toMatchObject({ rashi_1: true, rashi_2: true, rashi_3: true });
-  expect(await stored()).not.toHaveProperty('onkelos_1');
+  for (const index of [3, 4, 5, 6]) await page.locator(`#aliyah-rashi-${index}`).click();
+  await expect(page.locator('#expand-rashi .reading-count')).toHaveText('4 of 7 aliyos');
+  await expect(page.locator('.weeklyprogress .progressvalue')).toHaveText('2 / 3');
+  expect(await stored()).toMatchObject({ onkelos_1: true, onkelos_2: true, onkelos_3: true, rashi_4: true, rashi_7: true });
 
   await page.reload();
-  await expect(page.locator('#expand-rashi .reading-count')).toHaveText('3 of 7 aliyos');
-  await page.locator('#expand-rashi').click();
-  for (const index of [3, 4, 5, 6]) await page.locator(`#aliyah-rashi-${index}`).click();
+  await expect(page.locator('#expand-rashi .reading-count')).toHaveText('4 of 7 aliyos');
+  await chooseCommentary(page, 'onkelos');
+  await expect(page.locator('#expand-onkelos .reading-count')).toHaveText('3 of 7 aliyos');
+  for (const index of [3, 4, 5, 6]) await page.locator(`#aliyah-onkelos-${index}`).click();
   await expect(page.locator('.weeklyprogress .progressvalue')).toHaveText('3 / 3');
-  await expect(page.locator('.parsharow.current')).toHaveClass(/done/);
   await expect(page.locator('.completion-feedback')).toContainText('Parsha complete');
 
-  // A finished parsha stays finished, and switching back restores it exactly.
-  await switchCommentary(page);
+  // A finished parsha stays finished, and still lists what finished it.
+  await chooseCommentary(page, 'rashi');
   await expect(page.locator('#reading-onkelos')).toHaveAttribute('aria-checked', 'true');
+  await expect(page.locator('#reading-rashi')).toHaveAttribute('aria-checked', 'mixed');
   await expect(page.locator('.parsharow.current')).toHaveClass(/done/);
-  expect(await stored()).not.toHaveProperty('rashi_1');
 });
 
-test('with both sets saved, the further-along one shows and a switch keeps the other', async ({ page }) => {
-  await page.evaluate(progress => localStorage.setItem('shnaim-mikra-v1', JSON.stringify({ progress })), {
-    '5787:Noach': { onkelos_1: true, rashi_1: true, rashi_2: true, rashi_3: true },
-  });
+test('both lists targum and rashi, still counts to three, and either one finishes', async ({ page }) => {
+  await chooseCommentary(page, 'both');
+  await expect(page.locator('#reading ol.reads > li')).toHaveCount(4);
+  for (const reading of ['mikra1', 'mikra2']) await page.locator(`#reading-${reading}`).click();
+  await expect(page.locator('.weeklyprogress .progressvalue')).toHaveText('2 / 3');
+  await page.locator('#reading-rashi').click();
+  await expect(page.locator('.weeklyprogress .progressvalue')).toHaveText('3 / 3');
+  await expect(page.locator('#reading-onkelos')).toHaveAttribute('aria-checked', 'false');
+});
+
+test('with both as the default, checking one keeps both listed', async ({ page }) => {
+  await page.locator('#settings').click();
+  await page.getByLabel('After Mikra').selectOption('both');
+  await page.locator('#tracker').click();
+  await page.locator('#reading-rashi').click();
+  await expect(page.locator('#reading-onkelos')).toHaveCount(1);
+  await page.reload();
+  await expect(page.locator('#reading-onkelos')).toHaveCount(1);
+  await expect(page.locator('#reading-rashi')).toHaveAttribute('aria-checked', 'true');
+});
+
+test('with both sets saved, the further-along one shows and changing the choice keeps the other', async ({ page }) => {
+  const progress = { onkelos_1: true, rashi_1: true, rashi_2: true, rashi_3: true };
+  await page.evaluate(progress => localStorage.setItem('shnaim-mikra-v1', JSON.stringify({ progress })), { '5787:Noach': progress });
   await page.reload();
   await expect(page.locator('#expand-rashi .reading-count')).toHaveText('3 of 7 aliyos');
   await expect(page.locator('#reading-onkelos')).toHaveCount(0);
-  await switchCommentary(page);
-  await expect(page.locator('#expand-onkelos .reading-count')).toHaveText('3 of 7 aliyos');
+  await chooseCommentary(page, 'onkelos');
+  await expect(page.locator('#expand-onkelos .reading-count')).toHaveText('1 of 7 aliyos');
   await expect(page.locator('.parsharow.current .parshastatus')).toHaveText('In progress');
-  await switchCommentary(page);
+  await chooseCommentary(page, 'rashi');
   await expect(page.locator('#expand-rashi .reading-count')).toHaveText('3 of 7 aliyos');
-  expect(await page.evaluate(() => JSON.parse(localStorage.getItem('shnaim-mikra-v1')).progress['5787:Noach']))
-    .toEqual({ onkelos_1: true, rashi_1: true, rashi_2: true, rashi_3: true });
+  expect(await page.evaluate(() => JSON.parse(localStorage.getItem('shnaim-mikra-v1')).progress['5787:Noach'])).toEqual(progress);
 });
 
 test('deleting all progress also forgets per-parsha choices', async ({ page }) => {
-  await switchCommentary(page);
+  await chooseCommentary(page, 'rashi');
   await expect(page.locator('[data-reading="rashi"]')).toHaveCount(1);
   await page.locator('#settings').click();
   await page.locator('#delete-progress').click();
@@ -125,7 +145,7 @@ test('saved complete readings show seven checks and one uncheck updates every to
   await page.reload();
   await expect(page.locator('#expand-mikra1 .reading-count')).toHaveText('6 of 7 aliyos');
   await expect(page.locator('#reading-onkelos')).toHaveAttribute('aria-checked', 'true');
-  await switchCommentary(page);
+  await chooseCommentary(page, 'rashi');
   await expect(page.locator('#reading-rashi')).toHaveAttribute('aria-checked', 'true');
 });
 
@@ -135,11 +155,15 @@ test('a cloud refresh shows the row its checks belong to after an initially empt
   await expect(page.locator('#expand-rashi .reading-count')).toHaveText('1 of 7 aliyos');
 });
 
-test('a switch syncs to the account, including moved checks', async ({ page }) => {
+test('a choice syncs to and from the account without touching the checks', async ({ page }) => {
   const cloud = await mockAccount(page, { initialRows: [{ year: 5787, parsha_id: 'Noach', onkelos_2: true }] });
-  await switchCommentary(page);
-  await expect(page.locator('#expand-rashi .reading-count')).toHaveText('1 of 7 aliyos');
-  await expect.poll(() => cloud.getRows().find(row => row.parsha_id === 'Noach')).toMatchObject({ onkelos_2: false, rashi_2: true });
+  await chooseCommentary(page, 'both');
+  await expect.poll(() => cloud.getPlaces().find(row => row.parsha_id === 'Noach')?.commentary).toBe('both');
+  expect(cloud.getRows().find(row => row.parsha_id === 'Noach')).toEqual({ year: 5787, parsha_id: 'Noach', onkelos_2: true });
+  cloud.setPlace({ year: 5787, parsha_id: 'Noach', aliyah: 0, ref: null, part: 'first', at_end: false, commentary: 'rashi', read_at_ms: Date.now() });
+  await page.evaluate(() => window.dispatchEvent(new Event('online')));
+  await expect(page.locator('#reading-onkelos')).toHaveCount(0);
+  await expect(page.locator('#reading-rashi')).toHaveCount(1);
 });
 
 test('a double week keeps independent study aliyos and combines only completed readings', async ({ page }) => {
@@ -192,7 +216,7 @@ test('all themes and long custom commentary names fit at 320px with either check
   await page.locator('#settings').click();
   await page.getByLabel('Peirush', { exact: true }).fill('A very long custom commentary name to check wrapping on a narrow phone');
   await page.locator('#tracker').click();
-  await switchCommentary(page);
+  await chooseCommentary(page, 'rashi');
   await page.locator('#expand-mikra1').click();
   for (const layout of ['left', 'right']) {
     await page.evaluate(layout => { document.querySelector('#app').dataset.checkboxLayout = layout; }, layout);

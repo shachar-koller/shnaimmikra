@@ -51,9 +51,14 @@ extension EnvironmentValues {
 /// The reader's Hebrew face. It has cantillation marks, which the system Hebrew fonts lack.
 enum ReaderFont {
     static let name = "NotoSerifHebrew-Regular"
+    /// Drawn bold. A synthetic one blurs the nikud.
+    static let boldName = "NotoSerifHebrew-Bold"
 
     static func hebrew(_ size: CGFloat, relativeTo style: Font.TextStyle = .title3) -> Font {
         .custom(name, size: size, relativeTo: style)
+    }
+    static func hebrewBold(_ size: CGFloat, relativeTo style: Font.TextStyle = .title3) -> Font {
+        .custom(boldName, size: size, relativeTo: style)
     }
 }
 

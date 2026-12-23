@@ -28,7 +28,7 @@ public func parseBackup(_ text: String) throws -> AppData {
     }
     let invalidSettings = DataError("The backup contains invalid settings or progress.")
     guard let data = backup["data"]?.object, let progress = data["progress"]?.object, data["israel"]?.bool != nil,
-          let commentary = data["commentary"]?.string, ["rashi", "onkelos"].contains(commentary),
+          let commentary = data["commentary"]?.string, CommentaryChoice(rawValue: commentary) != nil,
           let theme = data["theme"]?.string, themes.contains(where: { $0.id == theme }),
           validPreferences(data) else { throw invalidSettings }
     if let peirush = data["peirushName"] {
@@ -62,7 +62,8 @@ public func backupSummary(_ data: AppData) -> BackupSummary {
 }
 
 /// A readable summary of every cycle, for people rather than for restoring.
-public func progressText(_ data: AppData, name: (String) -> String = { $0 }, now: Date = Date()) -> String {
+public func progressText(_ data: AppData, name: (String) -> String = { $0 }, now: Date = Date(),
+                         picked: (Int, String) -> CommentaryChoice? = { _, _ in nil }) -> String {
     let entries = data.progress.filter { hasReadingProgress($0.value) }
     let years = Set(entries.keys.compactMap { splitProgressKey($0)?.year }).sorted()
     var lines = [
@@ -85,8 +86,8 @@ public func progressText(_ data: AppData, name: (String) -> String = { $0 }, now
         lines += ["", "Cycle \(year)–\(year + 1)", "--------------------"]
         for (id, progress) in cycle {
             lines += ["", "\(name(id)) — \(isComplete(progress) ? "Complete" : "In progress")"]
-            let commentary = chosenCommentary(progress, fallback: data.commentary)
-            for reading in [Reading.mikra1, .mikra2, commentary] {
+            let choice = commentaryChoice(progress, picked: picked(year, id), fallback: data.commentary)
+            for reading in [.mikra1, .mikra2] + listedCommentaries(progress, choice) {
                 let count = readingCount(progress, reading)
                 lines.append("  [\(count == 7 ? "x" : " ")] \(data.readingLabel(reading)) — \(count) of 7 aliyos")
                 if count > 0 && count < 7 {

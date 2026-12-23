@@ -68,7 +68,8 @@ final class AppModel {
     /// Kept until a round runs, so a newer one replacing it still asks for permission.
     @ObservationIgnored private var askForReminders = false
     @ObservationIgnored private var sleepToken = UIBackgroundTaskIdentifier.invalid
-    @ObservationIgnored private var commentaryPicks: [String: Reading] = [:]
+    /// Commentary picks live with the reading places, which views can't observe. This stands in for them.
+    private var picksVersion = 0
 
     var cloudEnabled: Bool { auth != nil }
 
@@ -103,6 +104,9 @@ final class AppModel {
                 let readings: [Reading] = index == 1 ? [.mikra1] : [.mikra1, .mikra2, .onkelos]
                 setProgress(row.id, readings.reduce(into: [:]) { $0.merge(wholeReadingPatch($1, checked: true)) { $1 } })
             }
+        }
+        if let raw = arguments.string(forKey: "debugCommentary"), let choice = CommentaryChoice(rawValue: raw) {
+            mutate { try repository.settings($0, patch: ["commentary": .string(choice.rawValue)]) }
         }
         if let raw = arguments.string(forKey: "debugTab"), let tab = Tab(rawValue: raw) { self.tab = tab }
     }
@@ -176,7 +180,9 @@ final class AppModel {
             },
             onPlaces: { [weak self] moved in
                 guard let self, self.user?.id == owner else { return }
+                self.picksVersion += 1
                 self.reader.placesMoved(moved)
+                self.planReminders()
             })
         self.engine = engine
         try? await engine.sync()
@@ -280,7 +286,9 @@ final class AppModel {
         if let engine { try await engine.clear() }
         else if !mutate({ try repository.clear($0) }) { throw DataError("Storage failed") }
         load()
-        clearCommentaryPicks()
+        places.clearCommentaries(owner: owner)
+        picksVersion += 1
+        engine?.changed()
         completedFeedback = nil
     }
 
@@ -336,25 +344,25 @@ final class AppModel {
     func titleName(_ names: [String]) -> String { ShnayimCore.titleName(names, naming) }
     func heroName(_ names: [String]) -> String { ShnayimCore.heroName(names, naming) }
 
-    private func pickKey(_ id: String, year: Int? = nil) -> String { "commentary-pick:\(viewKey(id, year: year ?? self.year))" }
-    /// Covers a parsha switched before anything is checked. Once there are checks, they decide.
-    private func pickedCommentary(_ id: String, year: Int) -> Reading? {
-        let key = pickKey(id, year: year)
-        if let saved = defaults.string(forKey: key).flatMap(Reading.init(rawValue:)), saved.isCommentary { return saved }
-        return commentaryPicks[key]
+    func pickedCommentary(_ id: String, year: Int) -> CommentaryChoice? {
+        _ = picksVersion
+        return places.commentary(owner: owner, year: year, id: id)
     }
-    private func pickCommentary(_ id: String, _ commentary: Reading) {
-        commentaryPicks[pickKey(id)] = commentary
-        defaults.set(commentary.rawValue, forKey: pickKey(id))
+    func pickCommentary(_ id: String, _ choice: CommentaryChoice) {
+        places.saveCommentary(owner: owner, year: year, id: id, choice)
+        picksVersion += 1
+        // A deliberate choice, so it goes up as promptly as a check.
+        engine?.changed()
+        planReminders()
     }
-    private func clearCommentaryPicks() {
-        let prefix = "commentary-pick:\(owner ?? "guest"):"
-        commentaryPicks = commentaryPicks.filter { !$0.key.hasPrefix(prefix) }
-        for key in defaults.dictionaryRepresentation().keys where key.hasPrefix(prefix) { defaults.removeObject(forKey: key) }
-    }
-    func commentaryOf(_ id: String, year: Int? = nil) -> Reading {
+    /// What this parsha is learned with: Targum, the peirush, or both.
+    func choiceOf(_ id: String, year: Int? = nil) -> CommentaryChoice {
         let year = year ?? self.year
-        return chosenCommentary(data.progress(year: year, id: id), fallback: pickedCommentary(id, year: year) ?? data.commentary)
+        return commentaryChoice(data.progress(year: year, id: id), picked: pickedCommentary(id, year: year), fallback: data.commentary)
+    }
+    /// The one commentary that counts toward finishing it.
+    func commentaryOf(_ id: String, year: Int? = nil) -> Reading {
+        countedCommentary(data.progress(year: year ?? self.year, id: id), choiceOf(id, year: year))
     }
 
     /// The reading in progress, as "Mikra II: 3 of 7 aliyos".
@@ -372,7 +380,12 @@ final class AppModel {
     @discardableResult
     func setProgress(_ id: String, _ patch: [String: Bool]) -> Bool {
         undo = nil
-        return mutate { try repository.reading($0, key: progressKey(year, id), patch: patch) }
+        // With both by default, checking off one would look like a choice of that one alone.
+        let both = choiceOf(id) == .both && pickedCommentary(id, year: year) == nil
+            && patch.keys.contains { field in commentaries.contains { field.hasPrefix($0.rawValue) } }
+        let saved = mutate { try repository.reading($0, key: progressKey(year, id), patch: patch) }
+        if saved && both { pickCommentary(id, .both) }
+        return saved
     }
 
     struct Undo {
@@ -410,7 +423,6 @@ final class AppModel {
         let before = readingCount(state(id), reading)
         let wasComplete = isComplete(state(id))
         guard setProgress(id, patch) else { return }
-        if reading.isCommentary { pickCommentary(id, reading) }
         if bulk {
             offerUndo(id, before: previous, patch: patch, message: "\(readingLabel(reading)) \(readingComplete(state(id), reading) ? "marked" : "cleared")")
         }
@@ -433,15 +445,13 @@ final class AppModel {
         updateReading(id, reading, [aliyahField(reading, index): !readingChecks(state(id), reading)[index]])
     }
 
-    func switchCommentary(_ id: String) {
-        let current = commentaryOf(id), next = current.other
-        pickCommentary(id, next)
-        guard setProgress(id, commentarySwapPatch(state(id), from: current, to: next)) else {
-            pickCommentary(id, current)
-            return
-        }
+    /// Only what is listed changes. The checks stay with the commentary they were made for.
+    func chooseCommentary(_ id: String, _ choice: CommentaryChoice, from reading: Reading) {
+        guard choice != choiceOf(id) else { return }
+        pickCommentary(id, choice)
         var open = expanded[viewKey(id)] ?? []
-        if open.remove(current) != nil { open.insert(next) }
+        open.remove(reading)
+        open.insert(listedCommentaries(state(id), choice).contains(reading) ? reading : choice.commentaries[0])
         expanded[viewKey(id)] = open
     }
 

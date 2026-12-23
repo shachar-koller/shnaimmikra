@@ -1,6 +1,6 @@
 import { PREFERENCE_DEFAULTS, PREFERENCE_KEYS, normalizePreferences } from './preferences.js';
 import { peirushName } from './progress.js';
-import { READINGS, readingChecks, aliyahField, normalizeProgress, readingPatch, applyReadingPatch } from './readings.js';
+import { COMMENTARY_CHOICES, READINGS, readingChecks, aliyahField, normalizeProgress, readingPatch, applyReadingPatch } from './readings.js';
 export { READINGS, ALIYAH_FIELDS } from './readings.js';
 
 // Keep the original key as guest storage. Its owner cannot be inferred safely.
@@ -45,7 +45,7 @@ export function normalizeData(raw = {}) {
   }
   const peirush = peirushName(raw.peirushName);
   return {
-    progress, israel: raw.israel === true, commentary: raw.commentary === 'rashi' ? 'rashi' : 'onkelos',
+    progress, israel: raw.israel === true, commentary: COMMENTARY_CHOICES.includes(raw.commentary) ? raw.commentary : 'onkelos',
     theme: validTheme(raw.theme), ...normalizePreferences(raw), ...(peirush === SETTING_DEFAULTS.peirushName ? {} : { peirushName: peirush }),
   };
 }

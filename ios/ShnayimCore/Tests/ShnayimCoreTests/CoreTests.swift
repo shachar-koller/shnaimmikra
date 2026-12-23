@@ -316,7 +316,7 @@ final class CatchUpAndReminderTests: XCTestCase {
     }
 
     func testTheNextReadingFollowsEitherWayOfLearning() {
-        let byAliyah = aliyahCompletionPatch(0).merging(aliyahCompletionPatch(1)) { $1 }
+        let byAliyah = aliyahCompletionPatch(0, .onkelos).merging(aliyahCompletionPatch(1, .onkelos)) { $1 }
         XCTAssertEqual(nextReading(byAliyah, commentary: .onkelos)?.reading, .mikra1)
         XCTAssertEqual(nextReading(byAliyah, commentary: .onkelos)?.aliyah, 2)
         let byReading = checked(.mikra1).merging(["mikra2_1": true]) { $1 }
@@ -358,15 +358,28 @@ final class CatchUpAndReminderTests: XCTestCase {
 }
 
 final class ReadingTests: XCTestCase {
-    func testCommentaryChoiceAndSwap() {
-        XCTAssertEqual(chosenCommentary([:], fallback: .rashi), .rashi)
-        XCTAssertEqual(chosenCommentary(["rashi_1": true]), .rashi)
-        XCTAssertEqual(chosenCommentary(["rashi_1": true, "onkelos_2": true], fallback: .rashi), .rashi)
-        let progress: ParshaProgress = ["onkelos_1": true, "onkelos_2": true, "rashi_2": true]
-        let patch = commentarySwapPatch(progress, from: .onkelos, to: .rashi)
-        XCTAssertEqual(patch, ["rashi_1": true, "onkelos_1": false])
-        let swapped = applyReadingPatch(progress, patch)
-        XCTAssertEqual(applyReadingPatch(swapped, commentarySwapPatch(swapped, from: .rashi, to: .onkelos)), progress)
+    func testAPickDecidesThenTheChecksThenTheDefault() {
+        XCTAssertEqual(commentaryChoice([:], picked: nil, fallback: .both), .both)
+        XCTAssertEqual(commentaryChoice(["rashi_1": true], picked: nil), .rashi)
+        XCTAssertEqual(commentaryChoice(["rashi_1": true, "onkelos_2": true], picked: nil, fallback: .rashi), .rashi)
+        XCTAssertEqual(commentaryChoice(["rashi_1": true], picked: .onkelos), .onkelos)
+    }
+
+    func testOneCommentaryCountsAndAFinishedOneAlwaysDoes() {
+        let mixed: ParshaProgress = ["onkelos_1": true, "onkelos_2": true, "rashi_3": true, "rashi_4": true, "rashi_5": true]
+        XCTAssertEqual(countedCommentary(mixed, .onkelos), .onkelos)
+        XCTAssertEqual(countedCommentary(mixed, .rashi), .rashi)
+        XCTAssertEqual(countedCommentary(mixed, .both), .rashi)
+        XCTAssertEqual(countedCommentary([:], .both), .onkelos)
+        XCTAssertEqual(countedCommentary(checked(.onkelos), .rashi), .onkelos)
+        XCTAssertEqual(listedCommentaries([:], .rashi), [.rashi])
+        XCTAssertEqual(listedCommentaries([:], .both), [.onkelos, .rashi])
+        XCTAssertEqual(listedCommentaries(checked(.onkelos), .rashi), [.onkelos, .rashi])
+    }
+
+    func testOnlyRashisNameGetsRashisWords() {
+        for name in ["Rashi", "rashi", "רש״י", "רש\"י", "רשי"] { XCTAssertTrue(isRashi(name), name) }
+        for name in ["Ramban", "Rashi and Ramban", "Rashbam"] { XCTAssertFalse(isRashi(name), name) }
     }
 
     func testMixedCommentaryNeverCompletesTheThirdReading() {
@@ -375,7 +388,7 @@ final class ReadingTests: XCTestCase {
         for index in 4..<7 { progress[aliyahField(.rashi, index)] = true }
         XCTAssertEqual(steps(progress), 2)
         XCTAssertFalse(isComplete(progress))
-        XCTAssertEqual(aliyahSteps(progress), 18)
+        XCTAssertEqual(aliyahSteps(progress, .onkelos), 18)
     }
 
     func testPreferencesValidation() {
@@ -393,7 +406,7 @@ final class ReaderTests: XCTestCase {
     static let textDirectory = URL(fileURLWithPath: #filePath)
         .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
         .deletingLastPathComponent().deletingLastPathComponent()
-        .appendingPathComponent("public/chumash/v1")
+        .appendingPathComponent("public/chumash/v2")
     let library = TextLibrary(directory: ReaderTests.textDirectory)
 
     func testEveryParshaLoadsWithSevenAliyosAndAllVerses() throws {
@@ -444,14 +457,14 @@ final class ReaderTests: XCTestCase {
     func testReadingProgressCountsEachReading() throws {
         let parsha = try library.load("Bereshit")
         let total = parsha.aliyot.reduce(0) { $0 + $1.verses.count }
-        XCTAssertEqual(parshaReadingProgress(parsha, resolvePosition(parsha, .start(0)), mode: .flow).value, 1)
-        XCTAssertEqual(parshaReadingProgress(parsha, resolvePosition(parsha, .start(0)), mode: .flow).total, total * 3)
+        XCTAssertEqual(parshaReadingProgress(parsha, resolvePosition(parsha, .start(0)), mode: .flow, choice: .onkelos).value, 1)
+        XCTAssertEqual(parshaReadingProgress(parsha, resolvePosition(parsha, .start(0)), mode: .flow, choice: .onkelos).total, total * 3)
         var position = resolvePosition(parsha, .start(0))
         position.part = .second
-        XCTAssertEqual(parshaReadingProgress(parsha, position, mode: .cards).value, 3)
-        XCTAssertEqual(parshaReadingProgress(parsha, position, mode: .classic).value, 1)
+        XCTAssertEqual(parshaReadingProgress(parsha, position, mode: .cards, choice: .onkelos).value, 3)
+        XCTAssertEqual(parshaReadingProgress(parsha, position, mode: .classic, choice: .onkelos).value, 1)
         let end = ReaderPosition(aliyah: 6, ref: parsha.aliyot[6].verses.last!.ref, end: true)
-        XCTAssertEqual(parshaReadingProgress(parsha, end, mode: .flow).value, total * 3)
+        XCTAssertEqual(parshaReadingProgress(parsha, end, mode: .flow, choice: .onkelos).value, total * 3)
     }
 
     func testPositionsFromStorageAreCleaned() throws {
@@ -460,6 +473,48 @@ final class ReaderTests: XCTestCase {
         XCTAssertEqual(ReaderPosition.clean(try JSON.parse(#"{"aliyah":2,"ref":"7:1","part":"weird","end":1}"#)),
                        ReaderPosition(aliyah: 2, ref: "7:1"))
         XCTAssertEqual(resolvePosition(parsha, ReaderPosition(aliyah: 0, ref: "50:1", part: .second)).ref, parsha.aliyot[0].verses[0].ref)
+    }
+
+    func testRashiIsWholeAndKeepsItsCommentsApart() throws {
+        let verses = try ParshaCalendar.shared.ids.flatMap { try library.load($0).aliyot.flatMap(\.verses) }
+        XCTAssertEqual(verses.filter { $0.rashi != nil }.count, 3902)
+        XCTAssertEqual(verses.reduce(0) { $0 + ($1.rashi?.count ?? 0) }, 7850)
+        let first = try library.load("Bereshit").aliyot[0].verses
+        guard case .formatted(.bold, let opening)? = first[0].rashi?.first?.first else { return XCTFail("No opening words") }
+        XCTAssertTrue(opening.hasPrefix("בראשית"))
+        XCTAssertNil(first[2].rashi)
+    }
+
+    func testPartsFollowTheChoice() throws {
+        XCTAssertEqual(listed(["Mikra I", "Mikra II", "Rashi"]), "Mikra I, Mikra II and Rashi")
+        XCTAssertEqual(pasukParts(.rashi), [.first, .rashi, .second])
+        XCTAssertEqual(pasukParts(.both), [.first, .targum, .rashi, .second])
+        XCTAssertEqual(shownPart(.rashi, .onkelos), .targum)
+        XCTAssertEqual(shownPart(.targum, .rashi), .rashi)
+        XCTAssertEqual(shownPart(.second, .rashi), .second)
+        let parsha = try library.load("Bereshit")
+        let place = ReaderPosition(aliyah: 0, ref: "1:1", part: .rashi)
+        XCTAssertEqual(parshaReadingProgress(parsha, place, mode: .flow, choice: .both).value, 3)
+        XCTAssertEqual(parshaReadingProgress(parsha, place, mode: .flow, choice: .onkelos).value, 2)
+    }
+
+    func testAPickKeepsItsPlaceAndIsSentOnce() {
+        let store = ReaderStore(store: MemorySettingsStore()), place = ReaderPosition(aliyah: 2, ref: "7:17")
+        store.savePosition(owner: "alice", year: 5787, id: "Noach", place, now: 100)
+        store.saveCommentary(owner: "alice", year: 5787, id: "Noach", .both, now: 200)
+        XCTAssertEqual(store.position(owner: "alice", year: 5787, id: "Noach"), place)
+        store.savePosition(owner: "alice", year: 5787, id: "Noach", place, now: 300)
+        let sent = store.unsentPlaces(owner: "alice")
+        XCTAssertEqual(sent, [SavedPlace(year: 5787, id: "Noach", at: 300, position: place, commentary: .both, picked: true)])
+        store.acknowledgePlaces(owner: "alice", sent)
+        store.savePosition(owner: "alice", year: 5787, id: "Noach", place, now: 400)
+        XCTAssertEqual(store.unsentPlaces(owner: "alice").first?.picked, false)
+        store.acknowledgePlaces(owner: "alice", store.unsentPlaces(owner: "alice"))
+        XCTAssertEqual(store.acceptPlaces(owner: "alice", [SavedPlace(year: 5787, id: "Noach", at: 1, position: place, commentary: .rashi)]).count, 1)
+        XCTAssertEqual(store.commentary(owner: "alice", year: 5787, id: "Noach"), .rashi)
+        store.clearCommentaries(owner: "alice")
+        XCTAssertNil(store.commentary(owner: "alice", year: 5787, id: "Noach"))
+        XCTAssertEqual(store.unsentPlaces(owner: "alice").first?.picked, true)
     }
 
     func testBookmarksAreScopedToOwnerCycleAndParsha() {
@@ -475,9 +530,12 @@ final class ReaderTests: XCTestCase {
     }
 
     func testCompletionPatchesAndMarkCounts() {
-        XCTAssertEqual(aliyahCompletionPatch(2), ["mikra1_3": true, "mikra2_3": true, "onkelos_3": true])
+        XCTAssertEqual(aliyahCompletionPatch(2, .onkelos), ["mikra1_3": true, "mikra2_3": true, "onkelos_3": true])
+        XCTAssertEqual(aliyahCompletionPatch(2, .rashi), ["mikra1_3": true, "mikra2_3": true, "rashi_3": true])
+        XCTAssertEqual(aliyahCompletionPatch(2, .both), ["mikra1_3": true, "mikra2_3": true, "onkelos_3": true, "rashi_3": true])
         XCTAssertEqual(mikraPatch(.mikra2, 0), ["mikra2_1": true])
-        XCTAssertEqual(aliyahMarkCount(["mikra1_1": true, "rashi_1": true, "onkelos_2": true], 0), 2)
+        XCTAssertEqual(aliyahMarkCount(["mikra1_1": true, "rashi_1": true, "onkelos_2": true], 0, .rashi), 2)
+        XCTAssertEqual(aliyahMarkCount(["mikra1_1": true, "rashi_1": true, "onkelos_2": true], 0, .onkelos), 1)
         XCTAssertTrue(isMarked(["mikra1_1": true, "mikra2_1": true], mikraPatch(.mikra1, 0)))
     }
 

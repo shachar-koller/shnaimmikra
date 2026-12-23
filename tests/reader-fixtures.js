@@ -1,6 +1,7 @@
 // Representative text for reader tests: a perek boundary, a long verse, textual breaks,
 // and verses missing from one side. Words carry their reference, so tests can see misplacement.
 export const torahWord = ref => `תורה-${ref}`;
+export const rashiWord = ref => `רשי-${ref}`;
 export const targumWord = ref => `תרגום-${ref}`;
 const LONG = Array.from({ length: 400 }, () => 'וַיְדַבֵּ֣ר').join(' ');
 
@@ -26,7 +27,12 @@ export function parshaFixture(id = 'Noach', { missingTargum = [], missingTorah =
   const onkelos = refs().filter(ref => !missingTargum.includes(ref)).map(ref => [ref, ref === '1:3'
     ? [`${prefix}${targumWord(ref)} `, ['note', "(נ''י שינוי)"]]
     : `${prefix}${targumWord(ref)}`]);
-  return { format: 1, id, book: 'Genesis', aliyot: ALIYOT, verseCounts: VERSE_COUNTS, torah, onkelos };
+  // 1:2 has no Rashi, 1:6 a long one, and 1:1 two comments.
+  const rashi = refs().filter(ref => ref !== '1:2').map(ref => [ref, [
+    [['bold', `${rashiWord(ref)}.`], ref === '1:6' ? ` ${LONG}` : ' פירוש ', ['note', '(בראשית רבה)']],
+    ...(ref === '1:1' ? ['פירוש שני'] : []),
+  ]]);
+  return { format: 2, id, book: 'Genesis', aliyot: ALIYOT, verseCounts: VERSE_COUNTS, torah, onkelos, rashi };
 }
 
 /** Serves fixtures instead of the shipped files. `hold` lets a test finish responses out of order. */
@@ -36,7 +42,7 @@ export async function mockText(page, overrides = {}, { prefetch = false } = {}) 
   const requests = [];
   const held = new Map();
   const failures = new Set();
-  await page.route('**/chumash/v1/*.json', async route => {
+  await page.route('**/chumash/v2/*.json', async route => {
     const slug = new URL(route.request().url()).pathname.split('/').pop().replace('.json', '');
     requests.push(slug);
     if (held.has(slug)) await held.get(slug).promise;

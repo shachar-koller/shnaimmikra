@@ -23,7 +23,7 @@ export async function mockAccount(page, { failDelete = false, delayedWrite = fal
           const row = { ...sent, read_at_ms: Date.now() - age };
           const current = places.find(p => p.year === row.year && p.parsha_id === row.parsha_id);
           if (current && current.read_at_ms - 15000 > row.read_at_ms) continue;
-          places = [...places.filter(p => p !== current), row];
+          places = [...places.filter(p => p !== current), { commentary: null, ...current, ...row }];
           placesRevision += 1;
         }
       }

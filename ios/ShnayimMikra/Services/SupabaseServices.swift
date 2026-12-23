@@ -111,7 +111,7 @@ final class SupabaseCloud: CloudAdapter {
     private func pullPlaces(_ userId: String) async throws -> [SavedPlace] {
         // Newest first, so the limit could only ever drop parshiyos from years ago.
         let rows: [[String: JSONValue]] = try await client.from("reader_places")
-            .select("year, parsha_id, aliyah, ref, part, at_end, read_at_ms")
+            .select("year, parsha_id, aliyah, ref, part, at_end, read_at_ms, commentary")
             .eq("user_id", value: userId)
             .order("read_at_ms", ascending: false)
             .limit(1000)
@@ -121,20 +121,28 @@ final class SupabaseCloud: CloudAdapter {
             let position = ReaderPosition.clean(.object([
                 "aliyah": row["aliyah"] ?? .null, "ref": row["ref"] ?? .null, "part": row["part"] ?? .null, "end": row["at_end"] ?? .null,
             ]))
-            return SavedPlace(year: year, id: id, at: at, position: position)
+            return SavedPlace(year: year, id: id, at: at, position: position,
+                              commentary: row["commentary"]?.string.flatMap(CommentaryChoice.init(rawValue:)))
         }
     }
 
     func writePlaces(userId: String, _ places: [SavedPlace]) async throws {
         let now = Int(Date().timeIntervalSince1970 * 1000)
-        let rows = places.map { place in
-            JSONValue.object([
-                "user_id": .string(userId), "year": JSONValue(place.year), "parsha_id": .string(place.id), "age_ms": JSONValue(max(0, now - place.at)),
-                "aliyah": JSONValue(place.position.aliyah), "ref": place.position.ref.map(JSONValue.string) ?? .null,
-                "part": .string(place.position.part.rawValue), "at_end": .bool(place.position.end),
-            ])
+        // Only a commentary picked here is sent, so reading on doesn't undo one picked on another device.
+        // A batch writes the same columns for every row, so the two kinds go separately.
+        for picked in [false, true] {
+            let rows = places.filter { $0.picked == picked }.map { place in
+                var row: [String: JSONValue] = [
+                    "user_id": .string(userId), "year": JSONValue(place.year), "parsha_id": .string(place.id), "age_ms": JSONValue(max(0, now - place.at)),
+                    "aliyah": JSONValue(place.position.aliyah), "ref": place.position.ref.map(JSONValue.string) ?? .null,
+                    "part": .string(place.position.part.rawValue), "at_end": .bool(place.position.end),
+                ]
+                if picked { row["commentary"] = place.commentary.map { .string($0.rawValue) } ?? .null }
+                return JSONValue.object(row)
+            }
+            if rows.isEmpty { continue }
+            try await client.from("reader_places").upsert(rows, onConflict: "user_id,year,parsha_id", returning: .minimal).execute()
         }
-        try await client.from("reader_places").upsert(rows, onConflict: "user_id,year,parsha_id", returning: .minimal).execute()
     }
 
     /// The counters are read first: a change landing in between shows as a newer counter
