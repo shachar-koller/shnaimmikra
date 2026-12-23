@@ -1,5 +1,5 @@
 import { DIASPORA, FIRST_YEAR, ISRAEL, PARSHA_IDS, PATTERNS } from './calendar-data.js';
-import { hasReadingProgress, readingComplete } from './readings.js';
+import { readingComplete } from './readings.js';
 export const complete = p => steps(p) === 3;
 export const steps = p => Number(readingComplete(p, 'mikra1')) + Number(readingComplete(p, 'mikra2'))
   + Number(readingComplete(p, 'onkelos') || readingComplete(p, 'rashi'));
