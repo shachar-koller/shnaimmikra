@@ -4,9 +4,9 @@ import { TextError, createTextLoader, resolveParsha, textSlug, textUrl } from '.
 import {
   aliyahMarkCount,
   aliyahCompletionPatch, cleanPosition, createReaderStore, isMarked, mikraPatch, parshaReadingProgress, pasukLocation,
-  resolvePosition, startPosition, stepPasuk, swipeDirection,
+  resolvePosition, shownPart, startPosition, stepPasuk, swipeDirection,
 } from '../src/reader-model.js';
-import { parshaFixture, targumWord, torahWord } from './reader-fixtures.js';
+import { parshaFixture, rashiWord, targumWord, torahWord } from './reader-fixtures.js';
 
 const parsha = resolveParsha(parshaFixture(), 'Noach');
 const memoryStorage = () => {
@@ -16,24 +16,41 @@ const memoryStorage = () => {
 const ok = body => ({ ok: true, status: 200, json: async () => body, clone: () => ok(body) });
 
 test('parsha progress counts each reading and continues across all seven aliyos', () => {
-  for (const mode of ['flow', 'cards', 'classic']) {
+  for (const [mode, choice, parts] of [
+    ['flow', 'onkelos', ['first', 'targum', 'second']], ['cards', 'rashi', ['first', 'rashi', 'second']],
+    ['flow', 'both', ['first', 'targum', 'rashi', 'second']], ['classic', 'both', ['first']],
+  ]) {
     let expected = 0;
-    const parts = mode === 'classic' ? ['first'] : ['first', 'targum', 'second'];
     const total = 16 * parts.length;
     parsha.aliyot.forEach((aliyah, index) => {
       aliyah.verses.forEach(verse => {
         for (const part of parts) {
-          assert.deepEqual(parshaReadingProgress(parsha, { aliyah: index, ref: verse.ref, part, end: false }, mode),
+          assert.deepEqual(parshaReadingProgress(parsha, { aliyah: index, ref: verse.ref, part, end: false }, mode, choice),
             { value: ++expected, total });
         }
       });
-      assert.deepEqual(parshaReadingProgress(parsha, { aliyah: index, ref: aliyah.verses.at(-1).ref, part: 'first', end: true }, mode),
+      assert.deepEqual(parshaReadingProgress(parsha, { aliyah: index, ref: aliyah.verses.at(-1).ref, part: 'first', end: true }, mode, choice),
         { value: expected, total }, 'an end screen stays at the end of its aliyah');
     });
     assert.equal(expected, total);
   }
   assert.deepEqual(parshaReadingProgress(parsha, { aliyah: 1, ref: '2:1', part: 'second', end: false }, 'classic'),
     { value: 7, total: 16 }, 'Classic counts one reading regardless of the saved sequence part');
+});
+
+test('a place in a commentary that is not showing opens at the one that is', () => {
+  assert.equal(shownPart('rashi', 'onkelos'), 'targum');
+  assert.equal(shownPart('targum', 'rashi'), 'rashi');
+  assert.equal(shownPart('rashi', 'both'), 'rashi');
+  assert.equal(shownPart('second', 'rashi'), 'second');
+});
+
+test('rashi keeps each comment apart, and a pasuk without any says so', () => {
+  const verses = parsha.aliyot[0].verses;
+  assert.equal(verses[0].rashi.length, 2);
+  assert.deepEqual(verses[0].rashi[0][0], { format: 'bold', text: `${rashiWord('1:1')}.` });
+  assert.deepEqual(verses[0].rashi[1], ['פירוש שני']);
+  assert.equal(verses[1].rashi, null);
 });
 
 test('torah and targum pair by reference, not by position in the file', () => {
@@ -54,10 +71,11 @@ test('an aliyah runs across a perek boundary and a verse missing from the torah 
 
 test('text for another parsha, a damaged file, or impossible ranges are rejected', () => {
   assert.throws(() => resolveParsha(parshaFixture('Noach'), 'Bereshit'), TextError);
-  assert.throws(() => resolveParsha({ format: 2 }, 'Noach'), TextError);
+  assert.throws(() => resolveParsha({ ...parshaFixture(), format: 1 }, 'Noach'), TextError);
   assert.throws(() => resolveParsha(null, 'Noach'), TextError);
   assert.throws(() => resolveParsha({ ...parshaFixture(), aliyot: parshaFixture().aliyot.slice(0, 6) }, 'Noach'), TextError);
   assert.throws(() => resolveParsha({ ...parshaFixture(), aliyot: [...parshaFixture().aliyot.slice(0, 6), ['2:9', '2:99']] }, 'Noach'), TextError);
+  assert.throws(() => resolveParsha({ ...parshaFixture(), rashi: undefined }, 'Noach'), TextError);
   assert.throws(() => resolveParsha({ ...parshaFixture(), torah: [] }, 'Noach'), TextError);
 });
 
@@ -70,7 +88,7 @@ test('only known formatting survives; unknown kinds stay literal text', () => {
 
 test('file names stay distinct and url-safe for every kind of parsha name', () => {
   assert.equal(textSlug("Beha'alotcha"), 'beha-alotcha');
-  assert.equal(textUrl('Chayei Sara'), '/chumash/v1/chayei-sara.json');
+  assert.equal(textUrl('Chayei Sara'), '/chumash/v2/chayei-sara.json');
 });
 
 test('the loader caches text, reuses a request in flight, and lets a failure be retried', async () => {
@@ -111,7 +129,7 @@ test('text saved on the device loads without the network; a damaged copy is repl
       put: async (url, response) => { saved.set(url, response); },
       delete: async url => saved.delete(url),
     }),
-    keys: async () => ['chumash-text-v0', 'chumash-text-v1', 'other'],
+    keys: async () => ['chumash-text-v1', 'chumash-text-v2', 'other'],
     delete: async name => { saved.set(`deleted:${name}`, true); },
   };
   let calls = 0;
@@ -123,8 +141,8 @@ test('text saved on the device loads without the network; a damaged copy is repl
   await createTextLoader({ cacheStorage, request }).load('Noach');
   assert.equal(calls, 2);
   await createTextLoader({ cacheStorage, request }).cleanup();
-  assert.equal(saved.get('deleted:chumash-text-v0'), true);
-  assert.equal(saved.has('deleted:chumash-text-v1'), false);
+  assert.equal(saved.get('deleted:chumash-text-v1'), true);
+  assert.equal(saved.has('deleted:chumash-text-v2'), false);
   assert.equal(saved.has('deleted:other'), false);
 });
 
@@ -170,11 +188,13 @@ test('only a quick, clearly horizontal stroke without a selection is a swipe, an
 });
 
 test('completion patches touch only the fields they name', () => {
-  assert.deepEqual(aliyahCompletionPatch(2), { mikra1_3: true, mikra2_3: true, onkelos_3: true });
+  assert.deepEqual(aliyahCompletionPatch(2, 'onkelos'), { mikra1_3: true, mikra2_3: true, onkelos_3: true });
+  assert.deepEqual(aliyahCompletionPatch(2, 'rashi'), { mikra1_3: true, mikra2_3: true, rashi_3: true });
+  assert.deepEqual(aliyahCompletionPatch(2, 'both'), { mikra1_3: true, mikra2_3: true, onkelos_3: true, rashi_3: true });
   assert.deepEqual(mikraPatch('mikra2', 0), { mikra2_1: true });
   assert.throws(() => mikraPatch('onkelos', 0));
-  assert.equal(isMarked({ mikra1_3: true, mikra2_3: true }, aliyahCompletionPatch(2)), false);
-  assert.equal(isMarked({ mikra1_3: true, mikra2_3: true, onkelos_3: true, rashi_1: true }, aliyahCompletionPatch(2)), true);
+  assert.equal(isMarked({ mikra1_3: true, mikra2_3: true }, aliyahCompletionPatch(2, 'onkelos')), false);
+  assert.equal(isMarked({ mikra1_3: true, mikra2_3: true, onkelos_3: true, rashi_1: true }, aliyahCompletionPatch(2, 'onkelos')), true);
 });
 
 test('bookmarks are scoped to guest or account, cycle, and parsha, and modes to guest or account', () => {
@@ -224,10 +244,11 @@ test('a reload resumes only for the same guest or account', () => {
   assert.equal(store.resume('account'), null);
 });
 
-test('aliyah mark count takes either commentary as the third reading, per aliyah', () => {
-  assert.equal(aliyahMarkCount(undefined, 0), 0);
-  assert.equal(aliyahMarkCount({ mikra1_1: true, mikra1_2: true }, 0), 1);
-  assert.equal(aliyahMarkCount({ mikra1_1: true, mikra2_1: true, onkelos_1: true }, 0), 3);
-  assert.equal(aliyahMarkCount({ mikra1_3: true, mikra2_3: true, rashi_3: true }, 2), 3);
-  assert.equal(aliyahMarkCount({ onkelos_1: true, rashi_1: true }, 0), 1);
+test('aliyah mark count counts only the commentary the parsha goes by', () => {
+  assert.equal(aliyahMarkCount(undefined, 0, 'onkelos'), 0);
+  assert.equal(aliyahMarkCount({ mikra1_1: true, mikra1_2: true }, 0, 'onkelos'), 1);
+  assert.equal(aliyahMarkCount({ mikra1_1: true, mikra2_1: true, onkelos_1: true }, 0, 'onkelos'), 3);
+  assert.equal(aliyahMarkCount({ mikra1_3: true, mikra2_3: true, rashi_3: true }, 2, 'onkelos'), 2);
+  assert.equal(aliyahMarkCount({ mikra1_3: true, mikra2_3: true, rashi_3: true }, 2, 'rashi'), 3);
+  assert.equal(aliyahMarkCount({ onkelos_1: true, rashi_1: true }, 0, 'rashi'), 1);
 });

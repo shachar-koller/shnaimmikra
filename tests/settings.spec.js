@@ -1,4 +1,4 @@
-import { checkedReadings, switchCommentary, chooseTheme } from './fixtures.js';
+import { checkedReadings, chooseCommentary, chooseTheme } from './fixtures.js';
 import { wholeReadingPatch } from '../src/readings.js';
 import { test, expect } from '@playwright/test';
 import { readFile } from 'node:fs/promises';
@@ -33,13 +33,13 @@ test('custom peirush persists, keeps checkmarks, and appears in exports', async 
   await expect(page.locator('.settings-section h3')).toHaveCount(0);
   await page.getByLabel('Peirush', { exact: true }).fill('Ramban');
   await page.locator('#tracker').click();
-  await expect(page.locator('#switch-commentary')).toHaveText('Switch to Ramban for this parsha');
+  await expect(page.locator('#choice-onkelos-rashi')).toHaveText('Ramban');
   await page.reload();
   expect(await page.evaluate(key => JSON.parse(localStorage.getItem(key)).progress, key)).toEqual(seed.progress);
-  await switchCommentary(page);
+  await chooseCommentary(page, 'rashi');
   await expect(page.locator('[data-reading-row="rashi"] .reading-name')).toHaveText('Ramban');
-  await expect(page.locator('[data-reading="rashi"]')).toHaveAccessibleName('Noach, Ramban, Complete. Clear all seven aliyos');
-  await expect(page.locator('[data-reading="rashi"]')).toHaveAttribute('aria-checked', 'true');
+  await expect(page.locator('[data-reading="rashi"]')).toHaveAccessibleName('Noach, Ramban, Not started. Mark all seven aliyos');
+  await expect(page.locator('[data-reading="onkelos"]')).toHaveAttribute('aria-checked', 'true');
   await page.locator('#settings').click();
   await expect(page.getByLabel('Peirush', { exact: true })).toHaveValue('Ramban');
   const downloadPromise = page.waitForEvent('download');
@@ -50,14 +50,14 @@ test('custom peirush persists, keeps checkmarks, and appears in exports', async 
 
 test('the default choice in settings uses the custom peirush name', async ({ page }) => {
   await page.locator('#settings').click();
-  await expect(page.getByLabel('After Mikra').locator('option')).toHaveText(['Targum', 'Rashi']);
+  await expect(page.getByLabel('After Mikra').locator('option')).toHaveText(['Targum', 'Rashi', 'Both']);
   await page.getByLabel('Peirush', { exact: true }).fill('Ramban');
-  await expect(page.getByLabel('After Mikra').locator('option')).toHaveText(['Targum', 'Ramban']);
+  await expect(page.getByLabel('After Mikra').locator('option')).toHaveText(['Targum', 'Ramban', 'Both']);
   await page.getByLabel('After Mikra').selectOption('rashi');
   await page.reload();
   await page.locator('#settings').click();
   await expect(page.getByLabel('After Mikra')).toHaveValue('rashi');
-  await expect(page.getByLabel('After Mikra').locator('option')).toHaveText(['Targum', 'Ramban']);
+  await expect(page.getByLabel('After Mikra').locator('option')).toHaveText(['Targum', 'Ramban', 'Both']);
   await page.locator('#tracker').click();
   await expect(page.locator('[data-reading-row="rashi"] .reading-name')).toHaveText('Ramban');
 });
@@ -66,8 +66,8 @@ test('peirush names render as text and blank names fall back to Rashi', async ({
   await page.locator('#settings').click();
   await page.getByLabel('Peirush', { exact: true }).fill('<img src=x onerror=alert(1)>');
   await page.locator('#tracker').click();
-  await expect(page.locator('#switch-commentary')).toHaveText('Switch to <img src=x onerror=alert(1)> for this parsha');
-  await switchCommentary(page);
+  await expect(page.locator('#choice-onkelos-rashi')).toHaveText('<img src=x onerror=alert(1)>');
+  await chooseCommentary(page, 'rashi');
   await expect(page.locator('[data-reading-row="rashi"] .reading-name')).toHaveText('<img src=x onerror=alert(1)>');
   await expect(page.locator('#reading img')).toHaveCount(0);
   await page.locator('#settings').click();
@@ -272,7 +272,7 @@ test('settings save to the account and changes from another device apply here', 
   await expect(page.locator('#theme-current')).toHaveText('Parchment');
   await expect(page.getByLabel('Peirush', { exact: true })).toHaveValue('Sforno');
   await page.locator('#tracker').click();
-  await expect(page.locator('#switch-commentary')).toHaveText('Switch to Sforno for this parsha');
+  await expect(page.locator('#choice-onkelos-rashi')).toHaveText('Sforno');
 });
 
 test('a device with a saved theme fills an account that has none', async ({ page }) => {

@@ -73,7 +73,7 @@ The parsha calendar comes from Hebcal through the web app's own `schedule()` and
 npm run build:ios-data
 ```
 
-The Chumash text isn't copied: the Xcode project bundles `public/chumash` directly, so `npm run build:text` updates both apps.
+The Chumash text isn't copied: the Xcode project bundles `public/chumash` directly, so `npm run build:text` (Torah and Targum, then Rashi) or `npm run build:rashi` (Rashi alone) updates both apps.
 
 ## Tests
 

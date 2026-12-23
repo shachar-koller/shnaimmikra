@@ -32,9 +32,11 @@ public struct AppData: Equatable, Sendable {
     }
 
     public var israel: Bool { settings["israel"]?.bool ?? false }
-    public var commentary: Reading { settings["commentary"]?.string == "rashi" ? .rashi : .onkelos }
+    public var commentary: CommentaryChoice { settings["commentary"]?.string.flatMap(CommentaryChoice.init(rawValue:)) ?? .onkelos }
     public var theme: String { validTheme(settings["theme"]) }
     public var peirushLabel: String { peirushName(settings["peirushName"]) }
+    /// The app has Rashi's words only. Any other name is a sefer of their own.
+    public var peirushIsRashi: Bool { isRashi(peirushLabel) }
     public var preferences: Preferences { Preferences(settings) }
 
     public func progress(year: Int, id: String) -> ParshaProgress { progress[progressKey(year, id)] ?? [:] }
@@ -54,12 +56,24 @@ public struct AppData: Equatable, Sendable {
         }
     }
 
+    public func choiceLabel(_ choice: CommentaryChoice) -> String {
+        switch choice {
+        case .onkelos: readingLabel(.onkelos)
+        case .rashi: readingLabel(.rashi)
+        case .both: "Both"
+        }
+    }
+
     /// The flat shape the web app saves and backs up: `{ progress, israel, commentary, theme, … }`.
     public var json: [String: JSONValue] {
         var result = settings
         result["progress"] = .object(progress.mapValues { .object($0.mapValues(JSONValue.bool)) })
         return result
     }
+}
+
+public func isRashi(_ name: String) -> Bool {
+    name.range(of: "^(rashi|רש[\"״'׳]{0,2}י)$", options: [.regularExpression, .caseInsensitive]) != nil
 }
 
 private func isProgressKey(_ key: String) -> Bool {
@@ -79,7 +93,7 @@ public func normalizeData(_ raw: JSONValue) throws -> AppData {
     }
     var settings = normalizePreferences(object)
     settings["israel"] = .bool(object["israel"] == .bool(true))
-    settings["commentary"] = .string(object["commentary"]?.string == "rashi" ? "rashi" : "onkelos")
+    settings["commentary"] = .string((object["commentary"]?.string.flatMap(CommentaryChoice.init(rawValue:)) ?? .onkelos).rawValue)
     settings["theme"] = .string(validTheme(object["theme"]))
     let peirush = peirushName(object["peirushName"])
     if peirush != "Rashi" { settings["peirushName"] = .string(peirush) }

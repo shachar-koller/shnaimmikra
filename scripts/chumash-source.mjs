@@ -80,6 +80,44 @@ export function parseOnkelosVerse(source) {
   return compact(parts);
 }
 
+const NIKUD = /[\u05b0-\u05c2]/;
+// The edition vocalizes Rashi's own words but not its source references, which tells them apart.
+const isSourceReference = text => !NIKUD.test(text) && text.split(' ').length <= 6;
+
+/**
+ * One slot of Rashi as [comment, …]. Each comment opens with the bold words it explains
+ * (the dibur hamaschil). A second one run into the same slot becomes its own comment.
+ */
+export function parseRashiComments(source) {
+  const html = source
+    .replace(/[\u200e\u200f\u202a-\u202e]/g, '')
+    .replace(/[\ufb1d-\ufb4f]/g, letter => letter.normalize('NFD'))
+    // A vowel typed twice in a row stacks into a smudge.
+    .replace(/([\u05b0-\u05c2])\1+/g, '$1')
+    .replace(/[{}]/g, brace => brace === '{' ? '(' : ')')
+    .replace(/\s+/g, ' ').trim();
+  return html.split(/(?<=:) ?(?=<b>)/).map(comment => {
+    const parts = [];
+    let open = null;
+    for (const token of comment.match(/<[^>]*>|&[a-z]+;|[^<&]+|[<&]/g) || []) {
+      const tag = token.match(/^<(\/?)(b|small)>$/);
+      if (/^[<&]/.test(token) && !tag) throw new Error(`Unrecognized markup in Rashi: ${token}`);
+      if (tag) {
+        if (Boolean(tag[1]) !== (open !== null) || (tag[1] && open !== tag[2])) throw new Error(`Unbalanced markup in Rashi: ${comment}`);
+        open = tag[1] ? null : tag[2];
+      } else if (open) {
+        parts.push([open === 'b' ? 'bold' : 'note', token]);
+      } else {
+        for (const piece of token.split(/(\([^()]*\))/).filter(Boolean)) {
+          parts.push(piece.startsWith('(') && piece.endsWith(')') && isSourceReference(piece) ? ['note', piece] : piece);
+        }
+      }
+    }
+    if (open) throw new Error(`Unbalanced markup in Rashi: ${comment}`);
+    return compact(parts);
+  }).filter(comment => comment.length);
+}
+
 /** "Genesis 1:1-2:3", "Genesis 2:4-2:19", and "Deuteronomy 33:1–7" as [start, end] refs. */
 export function parseRange(ref, book) {
   const match = ref.match(/^(.+?) (\d+):(\d+)(?:[-–](?:(\d+):)?(\d+))?$/);

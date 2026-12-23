@@ -2,7 +2,7 @@ import { checkedReadings } from './fixtures.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { complete, steps } from '../src/model.js';
-import { readingChecks, readingCount, aliyahSteps, applyReadingPatch, wholeReadingPatch, chosenCommentary, commentarySwapPatch } from '../src/readings.js';
+import { readingChecks, readingCount, aliyahSteps, applyReadingPatch, wholeReadingPatch, commentaryChoice, countedCommentary, listedCommentaries } from '../src/readings.js';
 import { createRepository, storageKey, hasPending, pendingValues } from '../src/storage.js';
 import { createSyncEngine } from '../src/sync.js';
 import { createBackup, parseBackup, backupSummary } from '../src/backup.js';
@@ -25,23 +25,28 @@ test('unchecking one aliyah preserves its six siblings and updates completion', 
   assert.equal(readingCount(applyReadingPatch(partial, wholeReadingPatch('mikra1', false)), 'mikra1'), 0);
 });
 
-test('checks choose the commentary; only an empty or tied parsha uses the fallback', () => {
-  assert.equal(chosenCommentary({}), 'onkelos');
-  assert.equal(chosenCommentary({}, 'rashi'), 'rashi');
-  assert.equal(chosenCommentary({ onkelos_1: true }, 'rashi'), 'onkelos');
-  assert.equal(chosenCommentary({ rashi_4: true }, 'onkelos'), 'rashi');
-  assert.equal(chosenCommentary({ onkelos_1: true, rashi_2: true, rashi_3: true }, 'onkelos'), 'rashi');
-  assert.equal(chosenCommentary({ onkelos_1: true, rashi_1: true }, 'rashi'), 'rashi');
+test('a pick decides what a parsha is learned with, then its checks, then the default', () => {
+  assert.equal(commentaryChoice({}), 'onkelos');
+  assert.equal(commentaryChoice({}, null, 'both'), 'both');
+  assert.equal(commentaryChoice({ onkelos_1: true }, null, 'rashi'), 'onkelos');
+  assert.equal(commentaryChoice({ onkelos_1: true, rashi_2: true, rashi_3: true }, null, 'onkelos'), 'rashi');
+  assert.equal(commentaryChoice({ onkelos_1: true, rashi_1: true }, null, 'rashi'), 'rashi');
+  assert.equal(commentaryChoice({ onkelos_1: true }, 'rashi', 'onkelos'), 'rashi');
+  assert.equal(commentaryChoice({ onkelos_1: true }, 'nonsense', 'rashi'), 'onkelos');
 });
 
-test('a commentary swap edits only the fields that differ and reverses cleanly', () => {
-  const progress = { mikra1_1: true, onkelos_1: true, onkelos_2: true, rashi_2: true, rashi_3: true };
-  const patch = commentarySwapPatch(progress, 'onkelos', 'rashi');
-  assert.deepEqual(patch, { rashi_1: true, onkelos_1: false, rashi_3: false, onkelos_3: true });
-  const swapped = applyReadingPatch(progress, patch);
-  assert.deepEqual(swapped, { mikra1_1: true, rashi_1: true, onkelos_2: true, rashi_2: true, onkelos_3: true });
-  assert.deepEqual(applyReadingPatch(swapped, commentarySwapPatch(swapped, 'rashi', 'onkelos')), progress);
-  assert.deepEqual(commentarySwapPatch({}, 'onkelos', 'rashi'), {});
+test('one commentary counts toward finishing, and a finished one always does', () => {
+  const mixed = { onkelos_1: true, onkelos_2: true, onkelos_3: true, rashi_4: true, rashi_5: true, rashi_6: true, rashi_7: true };
+  assert.equal(countedCommentary(mixed, 'onkelos'), 'onkelos');
+  assert.equal(countedCommentary(mixed, 'rashi'), 'rashi');
+  assert.equal(countedCommentary(mixed, 'both'), 'rashi');
+  assert.equal(countedCommentary({}, 'both'), 'onkelos');
+  assert.equal(countedCommentary({ ...checkedReadings('onkelos'), rashi_1: true }, 'rashi'), 'onkelos');
+  assert.equal(countedCommentary(checkedReadings('onkelos', 'rashi'), 'rashi'), 'rashi');
+  assert.equal(complete({ ...checkedReadings('mikra1', 'mikra2'), ...mixed }), false, 'mixing the two never finishes a parsha');
+  assert.deepEqual(listedCommentaries({}, 'rashi'), ['rashi']);
+  assert.deepEqual(listedCommentaries({}, 'both'), ['onkelos', 'rashi']);
+  assert.deepEqual(listedCommentaries(checkedReadings('onkelos'), 'rashi'), ['onkelos', 'rashi'], 'what finished it stays listed');
 });
 
 test('the text export lists only the commentary the parsha uses', () => {
@@ -53,6 +58,8 @@ test('the text export lists only the commentary the parsha uses', () => {
   assert.match(text, /\[x\] Rashi/);
   assert.match(text, /\[ \] Targum/);
   assert.equal(text.match(/Rashi|Targum/g).length, 2);
+  const both = progressText(data, id => id, new Date(), () => 'both');
+  assert.equal(both.match(/Rashi|Targum/g).length, 4);
 });
 
 test('out-of-order checks persist and mixed commentary never completes the third reading', () => {
@@ -61,7 +68,7 @@ test('out-of-order checks persist and mixed commentary never completes the third
   const progress = repo.read(null).data.progress[key];
   assert.equal(complete(progress), false);
   assert.equal(steps(progress), 2);
-  assert.equal(aliyahSteps(progress), 16);
+  assert.equal(aliyahSteps(progress, 'rashi'), 16);
   assert.deepEqual(readingChecks(progress, 'onkelos'), [false, false, false, false, false, false, true]);
   repo.reading(null, key, checkedReadings('rashi'));
   assert.equal(complete(repo.read(null).data.progress[key]), true);

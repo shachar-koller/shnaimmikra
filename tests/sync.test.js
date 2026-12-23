@@ -35,7 +35,7 @@ test('places upload once, keep moves made meanwhile, and otherwise follow the ac
   store.savePosition('alice', 5787, 'Noach', at(2, '7:17'), 100);
   store.savePosition('alice-2', 5787, 'Noach', at(3, '8:1'), 100);
   const sent = store.unsentPlaces('alice');
-  assert.deepEqual(sent, [{ year: 5787, id: 'Noach', at: 100, position: at(2, '7:17') }]);
+  assert.deepEqual(sent, [{ year: 5787, id: 'Noach', at: 100, position: at(2, '7:17'), commentary: null, picked: false }]);
   store.savePosition('alice', 5787, 'Noach', at(2, '7:18'), 100);
   store.acknowledgePlaces('alice', sent);
   assert.deepEqual(store.unsentPlaces('alice')[0].position, at(2, '7:18'), 'moved within the same moment');
@@ -125,6 +125,42 @@ test('places upload with their age, so the device\'s clock does not matter', asy
   assert.ok(!('read_at_ms' in rows[0]));
 });
 
+test('a commentary is uploaded only from where it was picked', async () => {
+  const batches = [];
+  const cloud = createCloudAdapter({ from: () => ({ async upsert(sent) { batches.push(sent); return {}; } }) });
+  const place = (id, extra) => ({ year: 5787, id, at: Date.now(), position: at(0, '6:9'), ...extra });
+  await cloud.writePlaces('alice', [
+    place('Noach', { commentary: 'both', picked: true }),
+    place('Vayera', { commentary: 'rashi', picked: false }),
+    place('Toldot', { commentary: null, picked: true }),
+  ]);
+  assert.deepEqual(batches.map(rows => rows.map(row => [row.parsha_id, row.commentary])),
+    [[['Vayera', undefined]], [['Noach', 'both'], ['Toldot', null]]]);
+  assert.ok(!('commentary' in batches[0][0]));
+});
+
+test('a commentary picked for a parsha keeps its place, survives reading on, and reaches other devices', () => {
+  const [first, storage] = [memoryStorage(), memoryStorage()], a = createReaderStore(() => first), b = createReaderStore(() => storage);
+  b.savePosition('alice', 5787, 'Noach', at(2, '7:17'), 100);
+  b.saveCommentary('alice', 5787, 'Noach', 'both', 200);
+  assert.deepEqual(b.position('alice', 5787, 'Noach'), at(2, '7:17'));
+  b.savePosition('alice', 5787, 'Noach', at(2, '7:18'), 300);
+  const sent = b.unsentPlaces('alice');
+  assert.equal(sent[0].commentary, 'both');
+  assert.equal(sent[0].picked, true, 'still to be sent after reading on');
+  b.acknowledgePlaces('alice', sent);
+  b.savePosition('alice', 5787, 'Noach', at(2, '7:19'), 400);
+  assert.equal(b.unsentPlaces('alice')[0].picked, false, 'the pick is sent once');
+  assert.equal(b.commentary('alice', 5787, 'Noach'), 'both');
+  const received = [{ year: 5787, id: 'Noach', position: at(2, '7:18'), commentary: 'both' }];
+  assert.equal(a.acceptPlaces('alice', received).length, 1);
+  assert.equal(a.commentary('alice', 5787, 'Noach'), 'both');
+  assert.equal(a.acceptPlaces('alice', [{ ...received[0], commentary: 'rashi' }]).length, 1, 'a new pick alone counts as a change');
+  a.clearCommentaries('alice');
+  assert.equal(a.commentary('alice', 5787, 'Noach'), null);
+  assert.equal(a.unsentPlaces('alice')[0].picked, true, 'clearing is sent too');
+});
+
 test('text that could not be stored is stored on the next try', async () => {
   const saved = new Map();
   let full = true, requests = 0;
@@ -132,7 +168,7 @@ test('text that could not be stored is stored on the next try', async () => {
     async match(url) { return saved.get(url); }, async delete(url) { saved.delete(url); },
     async put(url, response) { if (full) throw new Error('full'); saved.set(url, response); },
   };
-  const raw = { format: 1, id: 'Noach', book: 'Genesis', verseCounts: { 6: 7 }, torah: [['6:1', 'x']], onkelos: [],
+  const raw = { format: 2, id: 'Noach', book: 'Genesis', verseCounts: { 6: 7 }, torah: [['6:1', 'x']], onkelos: [], rashi: [],
     aliyot: Array.from({ length: 7 }, (_, index) => [`6:${index + 1}`, `6:${index + 1}`]) };
   const response = { ok: true, status: 200, json: async () => raw, clone() { return this; } };
   const loader = createTextLoader({ cacheStorage: { open: async () => cache }, request: async () => { requests += 1; return response; } });

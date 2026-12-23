@@ -3,16 +3,17 @@
 import { complete } from './model.js';
 import { hebrewName, heroName, sefarimFor, seferOf, titleName } from './names.js';
 import { preferences } from './preferences.js';
-import { ALIYAH_COUNT, ALIYAH_NAMES, aliyahField } from './readings.js';
+import { ALIYAH_COUNT, ALIYAH_NAMES, COMMENTARY_CHOICES, aliyahField } from './readings.js';
 import { createTextLoader } from './chumash-text.js';
 import {
-  READER_MODES, SHNAYIM_MIKRA_READINGS, aliyahCompletionPatch, aliyahMarkCount, isMarked, mikraPatch,
-  parshaReadingProgress, pasukLocation, resolvePosition, startPosition, stepPasuk,
+  READER_MODES, aliyahCompletionPatch, aliyahMarkCount, isMarked, mikraPatch, parshaReadingProgress, partsFor,
+  pasukLocation, readingsFor, resolvePosition, shownPart, startPosition, stepPasuk,
 } from './reader-model.js';
 import { celebrate, haptic, pop, slideIn } from './motion.js';
 import { createCardSwipe } from './reader-swipe.js';
 
 const MODE_LABELS = { cards: 'Cards', flow: 'Flow', classic: 'Classic' };
+const listed = names => names.length < 2 ? names.join('') : `${names.slice(0, -1).join(', ')} and ${names.at(-1)}`;
 const SAVE_FAILED = 'Progress could not be saved. Check browser storage.';
 const ERRORS = {
   offline: 'You’re offline, and this parsha isn’t saved on this device yet. Parshiyos you’ve already opened here stay available offline.',
@@ -51,6 +52,9 @@ export function createReader(app) {
   const ready = () => text.status === 'ready';
   const progress = () => app.progress(location.id);
   const parsha = () => text.parsha;
+  const choice = () => app.choiceOf(location.id);
+  const partLabel = part => part === 'targum' ? 'Targum Onkelos'
+    : app.readingLabel({ first: 'mikra1', rashi: 'rashi', second: 'mikra2' }[part]);
   const name = () => titleName([location.id], app.data().naming);
   const aliyahName = (index = location.position.aliyah) => ALIYAH_NAMES[index];
 
@@ -138,15 +142,26 @@ export function createReader(app) {
     </div>`;
   }
 
-  // Torah, then Onkelos, then Torah again: the order itself is the practice.
+  // Always in full: a comment folded away is one that isn't learned.
+  function rashiPart(verse, preview) {
+    const css = preview ? 'peek-pasuk' : 'pasuk';
+    const comments = app.hasRashi() ? verse.rashi : null;
+    const none = app.hasRashi() ? 'No Rashi on this pasuk.' : `${esc(app.readingLabel('rashi'))}: use your own sefer.`;
+    return `<div class="${css}-part ${css}-part-rashi"${preview ? '' : ` data-part="rashi" data-ref="${verse.ref}"`}>
+      ${comments ? `<span class="${css}-label">Rashi</span>${comments.map(comment => `<p class="${css}-text" lang="he" dir="rtl">${inline(comment)}</p>`).join('')}`
+        : `<p class="${css}-none">${none}</p>`}
+    </div>`;
+  }
+
+  // Torah, then the commentary, then Torah again: the order itself is the practice.
   function pasukGroup(verse, preview = false) {
     const noTorah = 'This pasuk’s text is not available.';
     const css = preview ? 'peek-pasuk' : 'pasuk';
     return `<article class="${css}"${preview ? '' : ` data-key="pasuk-${verse.ref}"`} aria-label="${esc(`Pasuk ${verse.chapter}:${verse.verse}`)}">
       <p class="${css}-ref">${pasukReference(verse)}</p>
-      ${pasukPart('first', 'Mikra I', verse, verse.torah, 'he', noTorah, preview)}
-      ${pasukPart('targum', 'Targum Onkelos', verse, verse.onkelos, 'arc', 'Targum Onkelos is not available for this pasuk.', preview)}
-      ${pasukPart('second', 'Mikra II', verse, verse.torah, 'he', noTorah, preview)}
+      ${partsFor(choice()).map(part => part === 'rashi' ? rashiPart(verse, preview)
+        : part === 'targum' ? pasukPart(part, partLabel(part), verse, verse.onkelos, 'arc', 'Targum Onkelos is not available for this pasuk.', preview)
+          : pasukPart(part, partLabel(part), verse, verse.torah, 'he', noTorah, preview)).join('')}
     </article>`;
   }
 
@@ -171,11 +186,6 @@ export function createReader(app) {
       .map(paragraph => `<p>${paragraph.join(' ')}</p>`).join('')}</div>`;
   }
 
-  function commentaryNote() {
-    if (app.commentaryOf(location.id) !== 'rashi') return '';
-    return `<p class="reader-note">Your tracker is showing ${esc(app.readingLabel('rashi'))} for this parsha. Targum marks are saved separately and don’t change that choice.</p>`;
-  }
-
   function completionActions() {
     const index = location.position.aliyah;
     const saved = progress();
@@ -188,22 +198,22 @@ export function createReader(app) {
       return `<div class="reader-marks" role="group" aria-label="${esc(`Mark a reading of ${aliyahName(index)}`)}">${mikraButton('mikra1')}${mikraButton('mikra2')}</div>
         <p class="reader-note">Each marks one reading of this aliyah. Tap a marked one to uncheck it.</p>`;
     }
-    const done = isMarked(saved, aliyahCompletionPatch(index));
-    const marks = SHNAYIM_MIKRA_READINGS.map(reading => {
+    const readings = readingsFor(choice());
+    const done = isMarked(saved, aliyahCompletionPatch(index, choice()));
+    const marks = readings.map(reading => {
       const on = saved[aliyahField(reading, index)] === true;
-      return `<li class="${on ? 'on' : ''}"><button type="button" id="reader-check-${reading}" data-check="${reading}" role="checkbox" aria-checked="${on}">${on ? tick : '<i aria-hidden="true"></i>'}<span>${app.readingLabel(reading)}</span></button></li>`;
+      return `<li class="${on ? 'on' : ''}"><button type="button" id="reader-check-${reading}" data-check="${reading}" role="checkbox" aria-checked="${on}">${on ? tick : '<i aria-hidden="true"></i>'}<span>${esc(app.readingLabel(reading))}</span></button></li>`;
     }).join('');
     return `<ul class="reader-status" aria-label="${esc(`Saved for ${aliyahName(index)}`)}">${marks}</ul>
       <button type="button" id="reader-complete" class="reader-mark reader-mark-wide${done ? ' done' : ''}" aria-disabled="${done}">${done ? tick : ''}<span>${done ? 'Aliyah complete' : 'Mark aliyah complete'}</span></button>
-      <p class="reader-note">Marks Mikra I, Mikra II and Targum for this aliyah only. Tap one above to check or uncheck it alone.</p>
-      ${commentaryNote()}`;
+      <p class="reader-note">Marks ${esc(listed(readings.map(app.readingLabel)))} for this aliyah only. Tap one above to check or uncheck it alone.</p>`;
   }
 
   // Once this aliyah's marks are in, moving on is the obvious next step.
   function marksDone(index) {
     const patch = mode === 'classic'
       ? { ...mikraPatch('mikra1', index), ...mikraPatch('mikra2', index) }
-      : aliyahCompletionPatch(index);
+      : aliyahCompletionPatch(index, choice());
     return isMarked(progress(), patch);
   }
 
@@ -266,19 +276,25 @@ export function createReader(app) {
     return `<div class="reader-body" id="reader-body-${mode}" data-key="body-${mode}">${content}</div>`;
   }
 
-  function locationText() {
+  // On a phone the strip above already says which aliyah, so only the last piece shows.
+  function locationPieces() {
     const { position } = location;
     const aliyah = `Aliyah ${position.aliyah + 1}`;
-    if (!ready()) return aliyah;
-    if (position.end && mode === 'cards') return `${aliyah} · End`;
+    if (!ready()) return ['', aliyah];
+    if (position.end && mode === 'cards') return [`${aliyah} · `, 'End'];
     const { number, total } = pasukLocation(parsha(), position);
-    return `${aliyah} · Pasuk ${number} of ${total}`;
+    return [`${aliyah} · Pasuk `, `${number} of ${total}`];
   }
+  const locationText = () => locationPieces().join('');
+  const locationMarkup = () => {
+    const [context, place] = locationPieces();
+    return `<span class="reader-location-context">${context}</span>${place}`;
+  };
 
   function readingProgressState() {
-    const { value, total } = parshaReadingProgress(parsha(), location.position, mode);
+    const { value, total } = parshaReadingProgress(parsha(), location.position, mode, choice());
     const part = mode === 'classic' ? 'Mikra'
-      : { first: 'Mikra I', targum: 'Targum Onkelos', second: 'Mikra II' }[location.position.part];
+      : partLabel(shownPart(location.position.part, choice()));
     const description = `${value} of ${total} readings in ${name()} · ${location.position.end ? `End of ${aliyahName()}` : part}`;
     return { value, total, description };
   }
@@ -297,10 +313,10 @@ export function createReader(app) {
 
   // Seven steps replace a menu: where you are, what's marked, and one tap to get anywhere.
   function aliyahStep(label, index) {
-    const count = aliyahMarkCount(progress(), index);
-    const state = count === SHNAYIM_MIKRA_READINGS.length ? 'done' : count ? 'partial' : '';
+    const count = aliyahMarkCount(progress(), index, app.commentaryOf(location.id));
+    const state = count === 3 ? 'done' : count ? 'partial' : '';
     const current = index === location.position.aliyah;
-    const description = `Aliyah ${index + 1}, ${label}, ${state === 'done' ? 'complete' : `${count} of ${SHNAYIM_MIKRA_READINGS.length} marked`}`;
+    const description = `Aliyah ${index + 1}, ${label}, ${state === 'done' ? 'complete' : `${count} of 3 marked`}`;
     return `<button type="button" id="reader-aliyah-${index}" class="aliyah-step${state ? ` ${state}` : ''}" data-aliyah="${index}" aria-label="${esc(description)}" title="${esc(description)}"${current ? ' aria-current="true"' : ''}>
       ${state === 'done' ? tick : ''}<span>${current ? label : index + 1}</span>
     </button>`;
@@ -310,7 +326,8 @@ export function createReader(app) {
     // Asked for now, so it usually arrives before the text and nothing has to reflow.
     if (!fontRequested) {
       fontRequested = true;
-      document.fonts?.load('1rem "Reader Hebrew"', 'א').catch(() => {});
+      // The bold one too, or choosing Rashi would move the text once it came.
+      for (const face of ['1rem "Reader Hebrew"', '700 1rem "Reader Hebrew"']) document.fonts?.load(face, 'א').catch(() => {});
     }
     sync(item);
     parshaRows = rows;
@@ -328,12 +345,16 @@ export function createReader(app) {
         <div class="reader-modes" role="group" aria-label="Reading mode">
           ${READER_MODES.map(option => `<button type="button" id="reader-mode-${option}" class="reader-mode" data-mode="${option}" aria-pressed="${option === mode}">${MODE_LABELS[option]}</button>`).join('')}
         </div>
-        <p class="reader-location" id="reader-location">${locationText()}</p>
+        ${mode === 'classic' ? '' : `<div class="reader-commentary">
+          <span aria-hidden="true">${esc(app.choiceLabel(choice()))}</span>${chevron}
+          <select id="reader-commentary" aria-label="After Mikra">${COMMENTARY_CHOICES.map(option => `<option value="${option}">${esc(app.choiceLabel(option))}</option>`).join('')}</select>
+        </div>`}
+        <p class="reader-location" id="reader-location">${locationMarkup()}</p>
         ${readingProgress()}
       </div>
       ${bodyMarkup()}
       <p class="reader-credit" data-key="reader-credit">
-        Torah: <a href="https://en.wikisource.org/wiki/User:Dovi/Miqra_according_to_the_Masorah" target="_blank" rel="noopener">Miqra according to the Masorah</a>, <a href="https://creativecommons.org/licenses/by-sa/4.0/" target="_blank" rel="noopener">CC BY-SA 4.0</a>. Targum Onkelos: Torat Emet, public domain. Both via <a href="https://www.sefaria.org" target="_blank" rel="noopener">Sefaria</a>, with layout adapted.
+        Torah: <a href="https://en.wikisource.org/wiki/User:Dovi/Miqra_according_to_the_Masorah" target="_blank" rel="noopener">Miqra according to the Masorah</a>, <a href="https://creativecommons.org/licenses/by-sa/4.0/" target="_blank" rel="noopener">CC BY-SA 4.0</a>. Targum Onkelos: Torat Emet, public domain. Rashi: Rosenbaum and Silbermann, 1929–34, public domain. All via <a href="https://www.sefaria.org" target="_blank" rel="noopener">Sefaria</a>, with layout adapted.
         ${ready() && text.saved ? ' This parsha is saved on this device for offline reading.' : ''}
       </p>`;
   }
@@ -357,7 +378,7 @@ export function createReader(app) {
     const { position } = location;
     const verses = parsha().aliyot[position.aliyah].verses;
     const opening = !position.end && position.part === 'first' && position.ref === verses[0].ref;
-    if (mode === 'cards' && (position.end || position.part === 'first')) {
+    if (mode === 'cards' && (position.end || shownPart(position.part, choice()) === 'first')) {
       const card = document.querySelector('#reader-card');
       // Only ever moves up: a card already fully in view stays still under the finger.
       if (card) quietScrollTo(Math.min(window.scrollY, pageTop(card)));
@@ -366,7 +387,7 @@ export function createReader(app) {
     if (opening) { quietScrollTo(0); return; }
     const target = position.end ? document.querySelector('.reader-end')
       : mode === 'classic' ? document.querySelector(`[data-verse="${position.ref}"]`)
-        : document.querySelector(`[data-ref="${position.ref}"][data-part="${position.part}"]`);
+        : document.querySelector(`[data-ref="${position.ref}"][data-part="${shownPart(position.part, choice())}"]`);
     if (target) quietScrollTo(pageTop(target));
   }
 
@@ -406,7 +427,7 @@ export function createReader(app) {
     const part = mode === 'classic' ? (ref === position.ref ? position.part : 'first') : marker.dataset.part;
     if (ref === position.ref && part === position.part && end === position.end) return;
     setPosition({ aliyah: position.aliyah, ref, part, end }, { later: true });
-    document.querySelector('#reader-location').textContent = locationText();
+    document.querySelector('#reader-location').innerHTML = locationMarkup();
     const meter = document.querySelector('#reader-progress');
     const { value, description } = readingProgressState();
     meter.value = value;
@@ -489,6 +510,19 @@ export function createReader(app) {
     app.announce(`${MODE_LABELS[mode]} view, ${locationText()}`);
   }
 
+  function chooseCommentary(next) {
+    if (next === choice()) return;
+    cardSwipe.finish();
+    cardSwipe.cancel();
+    flush();
+    app.pickCommentary(location.id, next);
+    saveNote = '';
+    pendingScroll = true;
+    app.render();
+    document.querySelector('#reader-commentary')?.focus({ preventScroll: true });
+    app.announce(`Showing ${listed(readingsFor(next).slice(2).map(app.readingLabel))}`);
+  }
+
   function chooseParsha(id) {
     app.select(id);
     app.render();
@@ -532,8 +566,8 @@ export function createReader(app) {
       const control = document.querySelector(selector);
       if (control) control.onclick = handler;
     };
-    on('#reader-complete', () => mark(aliyahCompletionPatch(index), '#reader-complete',
-      `${aliyahName(index)} marked complete: Mikra I, Mikra II and Targum.`,
+    on('#reader-complete', () => mark(aliyahCompletionPatch(index, choice()), '#reader-complete',
+      `${aliyahName(index)} marked complete: ${listed(readingsFor(choice()).map(app.readingLabel))}.`,
       `${aliyahName(index)} marked complete`));
     document.querySelectorAll('[data-mark], [data-check]').forEach(button => button.onclick = event => {
       const reading = button.dataset.mark || button.dataset.check;
@@ -559,6 +593,11 @@ export function createReader(app) {
     const parshaSelect = document.querySelector('#reader-parsha');
     if (parshaSelect.value !== location.id) parshaSelect.value = location.id;
     parshaSelect.onchange = () => chooseParsha(parshaSelect.value);
+    const commentarySelect = document.querySelector('#reader-commentary');
+    if (commentarySelect) {
+      if (commentarySelect.value !== choice()) commentarySelect.value = choice();
+      commentarySelect.onchange = () => chooseCommentary(commentarySelect.value);
+    }
     document.querySelectorAll('[data-aliyah]').forEach(button => button.onclick = () => {
       const index = Number(button.dataset.aliyah);
       if (index !== location.position.aliyah) goToAliyah(index, { focus: `#reader-aliyah-${index}` });
@@ -615,11 +654,13 @@ export function createReader(app) {
       if (!location || dirty || !moved.some(({ year, id }) => year === location.year && id === location.id)) return;
       cardSwipe.cancel();
       const position = store.position(location.owner, location.year, location.id);
+      const before = locationText();
       location.position = ready() ? resolvePosition(parsha(), position) : position;
       pendingScroll = true;
       if (app.tab() !== 'chumash') return;
       app.refresh();
-      app.announce(`Moved to where you last read. ${locationText()}.`);
+      // It may only have been the choice of commentary.
+      if (locationText() !== before) app.announce(`Moved to where you last read. ${locationText()}.`);
     },
     /** Saves text for offline reading before it is needed. Rejects if any of it couldn't be saved. */
     async prefetch(ids) {

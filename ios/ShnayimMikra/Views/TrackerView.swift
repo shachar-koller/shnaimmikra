@@ -114,7 +114,7 @@ struct CatchUpCard: View {
             LazyVGrid(columns: [GridItem(.adaptive(minimum: 130), spacing: 6)], spacing: 6) {
                 ForEach(open ? rows : Array(rows.prefix(Self.shown))) { row in
                     let progress = app.state(row.id), count = steps(progress)
-                    let status = count > 0 ? "\(count)/3" : aliyahSteps(progress) > 0 ? "Started" : ""
+                    let status = count > 0 ? "\(count)/3" : hasReadingProgress(progress) ? "Started" : ""
                     Button { choose(row.id) } label: {
                         HStack(spacing: 6) {
                             Text(app.titleName(row.names))
@@ -240,7 +240,7 @@ struct ProgressCard: View {
                     .padding(.bottom, 10)
             }
             VStack(spacing: 6) {
-                ForEach([Reading.mikra1, .mikra2, commentary], id: \.self) { reading in
+                ForEach([.mikra1, .mikra2] + listedCommentaries(progress, app.choiceOf(item.id)), id: \.self) { reading in
                     ReadingBlock(item: item, reading: reading, progress: progress, open: expanded.contains(reading))
                 }
             }
@@ -389,15 +389,18 @@ struct ReadingBlock: View {
                         .accessibilityAddTraits(checks[index] ? .isSelected : [])
                     }
                     if reading.isCommentary {
-                        Button("Switch to \(app.readingLabel(reading.other)) for this parsha") {
-                            withAnimation(.snappy) { app.switchCommentary(item.id) }
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text("For this parsha").font(.caption).foregroundStyle(palette.muted)
+                                .accessibilityHidden(true)
+                            Picker("After Mikra, for this parsha", selection: Binding(get: { app.choiceOf(item.id) }, set: { choice in
+                                withAnimation(.snappy) { app.chooseCommentary(item.id, choice, from: reading) }
+                            })) {
+                                ForEach(CommentaryChoice.allCases, id: \.self) { Text(app.data.choiceLabel($0)).tag($0) }
+                            }
+                            .pickerStyle(.segmented)
                         }
-                        .font(.footnote)
-                        .underline()
-                        .foregroundStyle(palette.accent)
-                        .multilineTextAlignment(.leading)
-                        .frame(minHeight: 44)
-                        .padding(.horizontal, 6)
+                        .padding(.leading, 6)
+                        .padding(.vertical, 8)
                     }
                 }
                 .padding(.leading, 26)
@@ -633,7 +636,7 @@ struct ParshaListRow: View {
         let progress = app.state(row.id)
         let done = isComplete(progress)
         let count = steps(progress)
-        let fraction = Double(aliyahSteps(progress)) / 21
+        let fraction = Double(aliyahSteps(progress, app.commentaryOf(row.id))) / 21
         let partial = fraction > 0 && !done
         let status = done ? "Completed" : partial ? "\(count) of 3 done, \(app.readingDetail(row.id).isEmpty ? "In progress" : app.readingDetail(row.id))" : "Not started"
 

@@ -1,6 +1,6 @@
 import { test, expect } from '@playwright/test';
 import { schedule } from '../src/model.js';
-import { checkedReadings, switchCommentary } from './fixtures.js';
+import { checkedReadings, chooseCommentary } from './fixtures.js';
 
 const rows = schedule(5787, false);
 const boundaries = [1, 13, 24, 34, 44, 55];
@@ -90,7 +90,7 @@ test('partial progress remains visible for the current and selected readings', a
   await expect(page.locator('.weeklyprogress .progressvalue')).toHaveText('2 / 3');
   await page.locator('.parsharow[data-parsha="Bereshit"]').click();
   const selected = page.locator('.parsharow[data-parsha="Bereshit"]');
-  await switchCommentary(page);
+  await chooseCommentary(page, 'rashi');
   await page.locator('[data-reading="rashi"]').click();
   await expect(selected.locator('.parshastatus')).toHaveText('1/3');
   // The summary continues to describe this week while editing another parsha.
@@ -105,7 +105,7 @@ test('partial progress remains visible for the current and selected readings', a
 });
 
 test('Rashi completion is stored and stays on the row after reload', async ({ page }) => {
-  await switchCommentary(page);
+  await chooseCommentary(page, 'rashi');
   for (const reading of ['mikra1', 'mikra2', 'rashi']) {
     await page.locator(`[data-reading="${reading}"]`).click();
   }
@@ -121,24 +121,25 @@ test('Rashi completion is stored and stays on the row after reload', async ({ pa
   await expect(page.locator('[data-reading="onkelos"]')).toHaveCount(0);
 });
 
-test('the third row says Targum by default, with no separate switch or heading', async ({ page }) => {
+test('the third row says Targum by default, with the choice tucked into its checklist', async ({ page }) => {
   await expect(page.locator('[data-reading-row="onkelos"] .reading-name')).toHaveText('Targum');
   await expect(page.locator('#reading ol.reads')).toHaveCount(1);
   await expect(page.locator('#reading ol.reads > li')).toHaveCount(3);
   await expect(page.locator('#reading')).not.toContainText('Commentary');
-  await expect(page.locator('#switch-commentary')).toBeHidden();
+  await expect(page.locator('.commentary-choice')).toBeHidden();
   await page.locator('#expand-onkelos').click();
-  await expect(page.locator('#switch-commentary')).toHaveText('Switch to Rashi for this parsha');
+  await expect(page.locator('.commentary-option')).toHaveText(['Targum', 'Rashi', 'Both']);
+  await expect(page.locator('.commentary-option[aria-pressed="true"]')).toHaveText('Targum');
   await page.locator('#expand-mikra1').click();
-  await expect(page.locator('#aliyos-mikra1')).not.toContainText('Switch to');
+  await expect(page.locator('#aliyos-mikra1 .commentary-choice')).toHaveCount(0);
 });
 
 test('each parsha remembers its own choice, even before anything is checked', async ({ page }) => {
   const rashi = page.locator('[data-reading="rashi"]');
   const targum = page.locator('[data-reading="onkelos"]');
-  await switchCommentary(page);
-  await expect(page.locator('#switch-commentary')).toBeFocused();
-  await expect(page.locator('#switch-commentary')).toHaveText('Switch to Targum for this parsha');
+  await chooseCommentary(page, 'rashi');
+  await expect(page.locator('#choice-rashi-rashi')).toBeFocused();
+  await expect(page.locator('#choice-rashi-rashi')).toHaveAttribute('aria-pressed', 'true');
   await expect(rashi).toHaveCount(1);
   await expect(targum).toHaveCount(0);
 
@@ -152,7 +153,7 @@ test('each parsha remembers its own choice, even before anything is checked', as
 });
 
 test('switching one parsha leaves the default alone, and the default only reaches unstarted parshiyos', async ({ page }) => {
-  await switchCommentary(page);
+  await chooseCommentary(page, 'rashi');
   await page.locator('.parsharow[data-parsha="Lech-Lecha"]').click();
   await expect(page.locator('[data-reading="onkelos"]')).toHaveCount(1);
   await page.locator('[data-reading="onkelos"]').click();
@@ -167,7 +168,7 @@ test('switching one parsha leaves the default alone, and the default only reache
   await page.reload();
   await page.locator('.parsharow[data-parsha="Vayera"]').click();
   await expect(page.locator('[data-reading="rashi"]')).toHaveCount(1);
-  await switchCommentary(page);
+  await chooseCommentary(page, 'onkelos');
   await expect(page.locator('[data-reading="onkelos"]')).toHaveCount(1);
   await page.locator('#settings').click();
   await expect(page.getByLabel('After Mikra')).toHaveValue('rashi');

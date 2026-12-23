@@ -1,7 +1,7 @@
 // Loads a parsha's text and resolves it into verses per aliyah. Knows nothing about views.
 import { ALIYAH_COUNT } from './readings.js';
 
-export const TEXT_VERSION = 1;
+export const TEXT_VERSION = 2;
 const CACHE_NAME = `chumash-text-v${TEXT_VERSION}`;
 const CACHE_PREFIX = 'chumash-text-';
 
@@ -38,12 +38,18 @@ function cleanVerse(verse) {
   return cleaned.some(part => typeof part === 'string' || part.text) ? cleaned : null;
 }
 
-function verseMap(entries) {
+// Each comment stands alone, so a view can give every one its own paragraph.
+const cleanComments = comments => {
+  const cleaned = Array.isArray(comments) ? comments.map(cleanVerse).filter(Boolean) : [];
+  return cleaned.length ? cleaned : null;
+};
+
+function verseMap(entries, clean = cleanVerse) {
   const verses = new Map();
   if (!Array.isArray(entries)) return verses;
   for (const entry of entries) {
     if (!Array.isArray(entry) || !parseRef(entry[0])) continue;
-    const verse = cleanVerse(entry[1]);
+    const verse = clean(entry[1]);
     if (verse) verses.set(entry[0], verse);
   }
   return verses;
@@ -63,18 +69,20 @@ function refsInRange(start, end, counts) {
 }
 
 /**
- * Pairs Torah and Onkelos by reference, never by position. A verse missing from
- * either side stays null, so a view can say so instead of showing the wrong text.
+ * Pairs Torah, Onkelos and Rashi by reference, never by position. A verse missing from
+ * any of them stays null, so a view can say so instead of showing the wrong text.
+ * Rashi is a list of comments, and null on the many pesukim he doesn't comment on.
  */
 export function resolveParsha(raw, id) {
-  if (raw?.format !== 1 || raw.id !== id || !Array.isArray(raw.aliyot) || raw.aliyot.length !== ALIYAH_COUNT) {
+  if (raw?.format !== 2 || raw.id !== id || !Array.isArray(raw.rashi) || !Array.isArray(raw.aliyot) || raw.aliyot.length !== ALIYAH_COUNT) {
     throw new TextError('invalid', `Unexpected text for ${id}`);
   }
-  const torah = verseMap(raw.torah), onkelos = verseMap(raw.onkelos);
+  const torah = verseMap(raw.torah), onkelos = verseMap(raw.onkelos), rashi = verseMap(raw.rashi, cleanComments);
   const aliyot = raw.aliyot.map((range, index) => ({
     index,
     verses: refsInRange(range?.[0], range?.[1], raw.verseCounts).map(({ ref, chapter, verse }) => ({
       ref, chapter, verse, torah: torah.get(ref) ?? null, onkelos: onkelos.get(ref) ?? null,
+      rashi: rashi.get(ref) ?? null,
     })),
   }));
   if (!aliyot.some(aliyah => aliyah.verses.some(verse => verse.torah))) throw new TextError('invalid', `No text for ${id}`);

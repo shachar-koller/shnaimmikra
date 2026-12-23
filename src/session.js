@@ -75,6 +75,8 @@ export function createSessionController() {
     places,
     /** The reader saved a new place. It waits its turn rather than syncing at once. */
     placeSaved() { engine?.placeChanged(); },
+    /** A deliberate choice, so it goes up as promptly as a check. */
+    pickSaved() { engine?.changed(); },
     onPlaces(listener) { placeListeners.add(listener); },
     subscribe(listener) { listeners.add(listener); return () => listeners.delete(listener); },
     reading(key, patch) { return mutate(owner => repository.reading(owner, key, patch)); },

@@ -1,11 +1,19 @@
 // Reader rules with no DOM: positions, navigation, gestures, bookmarks, completion patches.
-import { ALIYAH_COUNT, aliyahField } from './readings.js';
+import { ALIYAH_COUNT, COMMENTARY_CHOICES, aliyahField, commentariesIn } from './readings.js';
 
 export const READER_MODES = ['cards', 'flow', 'classic'];
 export const DEFAULT_READER_MODE = 'flow';
-export const PASUK_PARTS = ['first', 'targum', 'second'];
+export const PASUK_PARTS = ['first', 'targum', 'rashi', 'second'];
 const MIKRA = ['mikra1', 'mikra2'];
-export const SHNAYIM_MIKRA_READINGS = [...MIKRA, 'onkelos'];
+const COMMENTARY_PART = { onkelos: 'targum', rashi: 'rashi' };
+/** The readings of each pasuk, in order, and what they are marked as. */
+export const partsFor = choice => ['first', ...commentariesIn(choice).map(commentary => COMMENTARY_PART[commentary]), 'second'];
+export const readingsFor = choice => [...MIKRA, ...commentariesIn(choice)];
+/** A place in a commentary that isn't showing is the same pasuk's other one. */
+export const shownPart = (part, choice) => {
+  const parts = partsFor(choice);
+  return parts.includes(part) ? part : parts[1];
+};
 
 export const startPosition = (aliyah = 0) => ({ aliyah, ref: null, part: 'first', end: false });
 
@@ -54,14 +62,15 @@ export function pasukLocation(parsha, { aliyah, ref }) {
 }
 
 /** Position across the entire parsha, counting each reading of a pasuk separately. */
-export function parshaReadingProgress(parsha, position, mode) {
+export function parshaReadingProgress(parsha, position, mode, choice = 'onkelos') {
+  const parts = partsFor(choice);
   const counts = parsha.aliyot.map(aliyah => aliyah.verses.length);
   const preceding = counts.slice(0, position.aliyah).reduce((sum, count) => sum + count, 0);
-  const readings = mode === 'classic' ? 1 : PASUK_PARTS.length;
+  const readings = mode === 'classic' ? 1 : parts.length;
   const total = counts.reduce((sum, count) => sum + count, 0) * readings;
   if (position.end) return { value: (preceding + counts[position.aliyah]) * readings, total };
   const { number } = pasukLocation(parsha, position);
-  const part = mode === 'classic' ? 0 : PASUK_PARTS.indexOf(position.part);
+  const part = mode === 'classic' ? 0 : parts.indexOf(shownPart(position.part, choice));
   return { value: (preceding + number - 1) * readings + part + 1, total };
 }
 
@@ -75,20 +84,22 @@ export function swipeDirection({ dx, dy, ms, width, selecting = false }) {
   return dx > 0 ? 1 : -1;
 }
 
-export const aliyahCompletionPatch = aliyah => Object.fromEntries(
-  SHNAYIM_MIKRA_READINGS.map(reading => [aliyahField(reading, aliyah), true]));
+/** Marks what this choice showed, and nothing else. */
+export const aliyahCompletionPatch = (aliyah, choice) => Object.fromEntries(
+  readingsFor(choice).map(reading => [aliyahField(reading, aliyah), true]));
 export const mikraPatch = (reading, aliyah) => {
   if (!MIKRA.includes(reading)) throw new Error(`${reading} is not a mikra reading`);
   return { [aliyahField(reading, aliyah)]: true };
 };
-/** Readings marked for one aliyah. Either commentary counts, as it does in the tracker's steps. */
-export const aliyahMarkCount = (progress, aliyah) => ['mikra1', 'mikra2'].filter(reading => progress?.[aliyahField(reading, aliyah)] === true).length
-  + (['onkelos', 'rashi'].some(reading => progress?.[aliyahField(reading, aliyah)] === true) ? 1 : 0);
+/** Readings marked for one aliyah, out of three, counting the same commentary the tracker does. */
+export const aliyahMarkCount = (progress, aliyah, commentary) =>
+  [...MIKRA, commentary].filter(reading => progress?.[aliyahField(reading, aliyah)] === true).length;
 export const isMarked = (progress, patch) => Object.keys(patch).every(field => progress?.[field] === true);
 
 const POSITION_PREFIX = 'shnaim-mikra-reader-position';
 const MODE_PREFIX = 'shnaim-mikra-reader-mode';
 const SESSION_KEY = 'shnaim-mikra-reader-session';
+const samePlace = (a, b) => samePosition(a.position, b.position) && (a.commentary ?? null) === (b.commentary ?? null);
 const samePosition = (a, b) => ['aliyah', 'ref', 'part', 'end'].every(key => a[key] === b[key]);
 const ownerOf = owner => owner || 'guest';
 
@@ -119,22 +130,41 @@ export function createReaderStore(getStorage = () => localStorage, getSessionSto
   }
   const positionKey = (owner, year, id) => `${POSITION_PREFIX}:${ownerOf(owner)}:${year}:${id}`;
   // A place is its position, when they were there (`at`), and whether the account still needs it (`unsent`).
+  // It also carries the commentary picked for the parsha, and whether that pick is new to the account (`picked`).
   function place(key) {
     try {
       const saved = JSON.parse(read(key));
       if (!saved || typeof saved !== 'object') return null;
-      return { position: cleanPosition(saved), at: Number.isFinite(saved.at) ? saved.at : 0, unsent: saved.unsent === true };
+      return {
+        position: cleanPosition(saved), at: Number.isFinite(saved.at) ? saved.at : 0, unsent: saved.unsent === true,
+        commentary: cleanPick(saved.commentary), picked: saved.picked === true,
+      };
     } catch { return null; }
   }
-  const writePlace = (key, { position, at, unsent }) =>
-    write(key, JSON.stringify({ ...position, at, ...(unsent ? { unsent: true } : {}) }));
+  const cleanPick = commentary => COMMENTARY_CHOICES.includes(commentary) ? commentary : null;
+  const writePlace = (key, { position, at, unsent, commentary, picked }) => write(key, JSON.stringify({
+    ...position, at, ...(unsent ? { unsent: true } : {}), ...(commentary ? { commentary } : {}), ...(picked ? { picked: true } : {}),
+  }));
   return {
     clearMemory: () => memory.clear(),
     position(owner, year, id) {
       return place(positionKey(owner, year, id))?.position ?? startPosition();
     },
     savePosition(owner, year, id, position, now = Date.now()) {
-      return writePlace(positionKey(owner, year, id), { position, at: now, unsent: Boolean(owner) });
+      const key = positionKey(owner, year, id);
+      return writePlace(key, { ...place(key), position, at: now, unsent: Boolean(owner) });
+    },
+    /** What they picked for this parsha, or null to go by its checks and the default. */
+    commentary: (owner, year, id) => place(positionKey(owner, year, id))?.commentary ?? null,
+    saveCommentary(owner, year, id, commentary, now = Date.now()) {
+      const key = positionKey(owner, year, id);
+      return writePlace(key, { position: startPosition(), ...place(key), commentary, at: now, unsent: Boolean(owner), picked: Boolean(owner) });
+    },
+    clearCommentaries(owner, now = Date.now()) {
+      for (const key of keys(`${POSITION_PREFIX}:${ownerOf(owner)}:`)) {
+        const saved = place(key);
+        if (saved?.commentary) writePlace(key, { ...saved, commentary: null, at: now, unsent: Boolean(owner), picked: Boolean(owner) });
+      }
     },
     /** Places in this account that it hasn't received yet. */
     unsentPlaces(owner) {
@@ -142,14 +172,14 @@ export function createReaderStore(getStorage = () => localStorage, getSessionSto
       return keys(prefix).flatMap(key => {
         const match = /^(\d{4}):(.+)$/.exec(key.slice(prefix.length));
         const saved = match && place(key);
-        return saved?.unsent ? [{ year: Number(match[1]), id: match[2], at: saved.at, position: saved.position }] : [];
+        return saved?.unsent ? [{ year: Number(match[1]), id: match[2], at: saved.at, position: saved.position, commentary: saved.commentary, picked: saved.picked }] : [];
       });
     },
     acknowledgePlaces(owner, sent) {
-      for (const { year, id, at, position } of sent) {
+      for (const { year, id, ...item } of sent) {
         const key = positionKey(owner, year, id), saved = place(key);
         // They may have read on while it was sending.
-        if (saved?.unsent && saved.at === at && samePosition(saved.position, position)) writePlace(key, { ...saved, unsent: false });
+        if (saved?.unsent && saved.at === item.at && samePlace(saved, item)) writePlace(key, { ...saved, unsent: false, picked: false });
       }
     },
     /**
@@ -157,10 +187,11 @@ export function createReaderStore(getStorage = () => localStorage, getSessionSto
      * decides which reading was latest, so no two devices' clocks are ever compared. Returns the ones that moved.
      */
     acceptPlaces(owner, places, now = Date.now()) {
-      return places.filter(({ year, id, position: received }) => {
-        const key = positionKey(owner, year, id), saved = place(key), position = cleanPosition(received);
-        if (saved && (saved.unsent || samePosition(saved.position, position))) return false;
-        writePlace(key, { position, at: now, unsent: false });
+      return places.filter(({ year, id, position, commentary }) => {
+        const key = positionKey(owner, year, id), saved = place(key);
+        const received = { position: cleanPosition(position), commentary: cleanPick(commentary) };
+        if (saved && (saved.unsent || samePlace(saved, received))) return false;
+        writePlace(key, { ...received, at: now, unsent: false });
         return true;
       });
     },
