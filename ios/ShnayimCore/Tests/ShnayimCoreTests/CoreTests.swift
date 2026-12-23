@@ -22,13 +22,18 @@ final class FakeCloud: CloudAdapter {
     var places: [SavedPlace] = []
     var revisions = Revisions()
     var pulls: [Revisions] = []
-    var duringPull: (() -> Void)?
+    /// Runs once, in the middle of a sync.
+    var duringPull: (@MainActor () -> Void)?
 
     func pull(userId: String, known: Revisions) async throws -> RemoteState {
         if offline { throw DataError("offline") }
         pulls.append(known)
-        duringPull?()
-        duringPull = nil
+        if let work = duringPull {
+            duringPull = nil
+            await work()
+            // Lets anything it started get as far as it can before this sync goes on.
+            await MainActor.run {}
+        }
         let same = revisions.progress != nil && revisions.progress == known.progress
         return RemoteState(progress: same ? nil : progress, profile: profile, places: places, revisions: revisions)
     }
@@ -233,12 +238,14 @@ final class SyncTests: XCTestCase {
         let cloud = FakeCloud(), places = ReaderStore(store: MemorySettingsStore())
         let place = ReaderPosition(aliyah: 3, ref: "8:1")
         cloud.revisions = Revisions(progress: 0, places: 0)
-        cloud.duringPull = { places.savePosition(owner: "alice", year: 5787, id: "Noach", place) }
         let engine = SyncEngine(repository: repository(), cloud: cloud, userId: "alice", places: places)
-        async let first: Void = engine.sync()
-        await Task.yield()
-        try await engine.flush()
-        try await first
+        var leaving: Task<Void, Error>?
+        cloud.duringPull = {
+            places.savePosition(owner: "alice", year: 5787, id: "Noach", place)
+            leaving = Task { try await engine.flush() }
+        }
+        try await engine.sync()
+        try await leaving?.value
         XCTAssertEqual(cloud.places.map(\.position), [place])
         XCTAssertTrue(places.unsentPlaces(owner: "alice").isEmpty)
         let pulls = cloud.pulls
@@ -272,9 +279,10 @@ final class SyncTests: XCTestCase {
         try repo.reading("alice", key: key, patch: ["mikra1_1": true])
         var states: [SyncStatus] = []
         let engine = SyncEngine(repository: repo, cloud: cloud, userId: "alice", onState: { states.append($0) })
-        async let first: Void = engine.sync()
-        async let second: Void = engine.sync()
-        _ = try await (first, second)
+        var second: Task<Void, Error>?
+        cloud.duringPull = { second = Task { try await engine.sync() } }
+        try await engine.sync()
+        try await second?.value
         XCTAssertEqual(cloud.writes.count, 1)
         XCTAssertEqual(states.filter { $0 == .syncing }.count, 1)
         XCTAssertEqual(states.last, .ok)

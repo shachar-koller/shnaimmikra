@@ -41,7 +41,10 @@ export function glassStyle(level, dark) {
   };
 }
 
+let applied = null;
 export function applyGlass(level, dark) {
+  if (applied === `${level}:${dark}`) return;
+  applied = `${level}:${dark}`;
   const { shift, dispersion, properties } = glassStyle(level, dark);
   for (const [name, value] of Object.entries(properties)) document.documentElement.style.setProperty(name, value);
   channels ||= mountRefraction();

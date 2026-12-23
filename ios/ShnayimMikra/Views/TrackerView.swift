@@ -81,6 +81,7 @@ struct TrackerView: View {
             }
         }
         .background(palette.page)
+        .task(id: item.id) { app.reader.preload(item.id) }
     }
 }
 

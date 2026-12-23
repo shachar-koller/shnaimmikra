@@ -11,6 +11,7 @@
     "test:ui": "playwright test",
     "build:text": "node scripts/build-chumash-text.mjs && npm run build:rashi",
     "build:rashi": "node scripts/build-rashi-text.mjs",
+    "build:calendar": "node scripts/build-calendar.mjs",
     "build:ios-data": "node scripts/build-ios-data.mjs && node scripts/build-ios-parity-fixture.mjs",
     "ios:config": "node scripts/write-ios-config.mjs",
     "test:ios": "cd ios/ShnayimCore && swift test"

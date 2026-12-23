@@ -14,6 +14,8 @@ function patchNode(from, to) {
     if (from.nodeValue !== to.nodeValue) from.nodeValue = to.nodeValue;
     return;
   }
+  // Most of a render is unchanged, and the browser can tell far faster than a walk in script.
+  if (from.isEqualNode(to)) return;
   patchAttributes(from, to);
   patchChildren(from, to);
 }
@@ -44,4 +46,11 @@ export function morph(target, html) {
   const template = document.createElement('template');
   template.innerHTML = html;
   patchChildren(target, template.content);
+}
+
+/** Patches one element to match the markup of its replacement. */
+export function morphElement(element, html) {
+  const template = document.createElement('template');
+  template.innerHTML = html;
+  patchNode(element, template.content.firstElementChild);
 }

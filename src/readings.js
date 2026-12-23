@@ -10,7 +10,13 @@ export const ALIYAH_FIELDS = READINGS.flatMap(reading =>
   Array.from({ length: ALIYAH_COUNT }, (_, index) => aliyahField(reading, index)));
 export const readingChecks = (progress, reading) => Array.from({ length: ALIYAH_COUNT }, (_, index) =>
   progress?.[aliyahField(reading, index)] === true);
-export const readingCount = (progress, reading) => readingChecks(progress, reading).filter(Boolean).length;
+const READING_FIELDS = Object.fromEntries(READINGS.map(reading => [reading,
+  Array.from({ length: ALIYAH_COUNT }, (_, index) => aliyahField(reading, index))]));
+export const readingCount = (progress, reading) => {
+  let count = 0;
+  if (progress) for (const field of READING_FIELDS[reading]) if (progress[field] === true) count += 1;
+  return count;
+};
 export const readingComplete = (progress, reading) => readingCount(progress, reading) === ALIYAH_COUNT;
 export const aliyahSteps = (progress, commentary) =>
   ['mikra1', 'mikra2', commentary].reduce((sum, reading) => sum + readingCount(progress, reading), 0);
@@ -35,8 +41,12 @@ export const listedCommentaries = (progress, choice) => COMMENTARIES.filter(comm
   commentariesIn(choice).includes(commentary) || commentary === countedCommentary(progress, choice));
 export const hasReadingProgress = progress => READINGS.some(reading => readingCount(progress, reading) > 0);
 
-export const normalizeProgress = (progress = {}) => Object.fromEntries(
-  ALIYAH_FIELDS.filter(field => progress[field] === true).map(field => [field, true]));
+// Every save runs this over the whole history, so it stays a plain loop.
+export const normalizeProgress = (progress = {}) => {
+  const checked = {};
+  for (const field of ALIYAH_FIELDS) if (progress[field] === true) checked[field] = true;
+  return checked;
+};
 export const readingPatch = patch => Object.fromEntries(
   ALIYAH_FIELDS.filter(field => typeof patch[field] === 'boolean').map(field => [field, patch[field]]));
 export const wholeReadingPatch = (reading, checked) => Object.fromEntries(

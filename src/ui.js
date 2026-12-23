@@ -18,7 +18,7 @@ import { createBackup, parseBackup, backupSummary, MAX_BACKUP_BYTES } from './ba
 import { sefarimFor, seferOf, fixName as formatName, titleName as formatTitle, heroName as formatHero, hebrewName } from './names.js';
 import { isRashi, peirushName, progressText } from './progress.js';
 import { ALIYAH_NAMES, COMMENTARIES, COMMENTARY_CHOICES, commentariesIn, commentaryChoice, countedCommentary, hasReadingProgress, listedCommentaries, readingChecks, readingCount, readingComplete, aliyahField, aliyahSteps, wholeReadingPatch } from './readings.js';
-import { morph } from './morph.js';
+import { morph, morphElement } from './morph.js';
 import { applyGlass } from './glass.js';
 import { slideIn, pop, glide, followPointer, haptic, celebrate, reducedMotion } from './motion.js';
 import { createReader } from './reader.js';
@@ -190,6 +190,13 @@ function applyUndo() {
   announce(saved ? 'Undone.' : 'Progress could not be saved. Check browser storage.');
 }
 const undoToast = () => undo ? `<div class="undo-toast" id="undo-toast"><span>${escapeHtml(undo.message)}</span><button type="button" id="undo-action" aria-keyshortcuts="Control+Z Meta+Z">Undo</button></div>` : '';
+// For a render that leaves everything around the page alone.
+function drawUndoToast() {
+  document.querySelector('#undo-toast')?.remove();
+  if (!undo) return;
+  document.querySelector('.tabbar').insertAdjacentHTML('beforebegin', undoToast());
+  document.querySelector('#undo-action').onclick = applyUndo;
+}
 
 // This week's and next week's text, so the Chumash tab opens without a connection.
 let prefetched = null;
@@ -269,7 +276,11 @@ function catchUpCard(rows, item) {
   </section>`;
 }
 
-function render() {
+// What each piece in render() last drew, so an unchanged one is skipped.
+let drawn = new Map(), drawnFor = null, drawnCatchUp = '';
+
+/** `checksOnly` means nothing but this parsha's checks and folds changed since the last render. */
+function render({ checksOnly = false } = {}) {
   document.documentElement.dataset.screen = !ready ? 'loading' : !user && !guestChosen ? 'welcome' : 'tracker';
   applyTheme();
   if (!ready) {
@@ -318,8 +329,86 @@ function render() {
       ? { title: 'Past cycle', main: cycleLabel(year), detail: `Ended ${formatGregorianDate(localShabbosDate(rows.at(-1).date), true)}` }
       : { title: 'Future cycle', main: cycleLabel(year), detail: `Begins ${formatGregorianDate(localShabbosDate(rows[0].date), true)}` };
 
+  // The pieces a check can change, so a check can redraw them without the rest of the page.
+  const heading = () => `<div class="reading-card-heading"><h2>Progress</h2><span>${steps(p)} of 3</span></div>`;
+  const completion = () => `<div class="completion-wrap${celebrating ? ' show' : ''}"><p class="completion-feedback" role="status">${celebrating ? `${check}<span>Yasher koach! Parsha complete.</span>` : ''}</p></div>`;
+  const yearly = () => `<section class="card yearly" aria-label="Yearly progress">
+    ${inThisCycle ? `<div class="weeklyprogress" aria-label="This week's progress">
+      <div class="progressheading"><h2 class="kicker">This week</h2><p class="progressvalue">${weeklySteps}<span> / ${weeklyTotal}</span></p></div>
+      <div class="weeksegments" style="--weekly-steps:${weeklyTotal}" role="img" aria-label="${weeklySteps} of ${weeklyTotal} completed for ${titleName(weeklyNames)}">${Array.from({ length: weeklyTotal }, (_, i) => `<span class="${weeklySteps > i ? 'filled' : ''}"></span>`).join('')}</div>
+      <p class="bigsub">${titleName(weeklyNames)}</p>
+      ${weeklyRows.map(row => {
+        const detail = readingDetail(row.id);
+        return detail ? `<p class="weekly-detail">${weeklyRows.length > 1 ? `${titleName(row.names)}: ` : ''}${escapeHtml(detail)}</p>` : '';
+      }).join('')}
+    </div>` : ''}
+    <div class="yearprogress">
+      <div class="progressheading"><h2 class="kicker">${inThisCycle ? 'This year' : 'This cycle'}</h2><p class="progressvalue bignum">${done}<span> / ${rows.length}</span></p></div>
+      <div class="bar" role="img" aria-label="${done} of ${rows.length} parshiyos completed"><div style="width:${rows.length ? Math.round((done / rows.length) * 100) : 0}%"></div></div>
+      <p class="bigsub">Parshiyos completed</p>
+    </div>
+  </section>`;
+  const seferTab = (s, i) => {
+    const isCurrent = i === viewSefer;
+    const sRows = rows.filter(r => seferOf(r.id) === i);
+    const sDone = sRows.filter(r => complete(state(r.id))).length;
+    return `<button type="button" class="sefertab${isCurrent ? ' active' : ''}"${data.naming === 'hebrew' ? ' lang="he"' : ''} data-sefer-tab="${i}" aria-pressed="${isCurrent}" aria-label="${s.en}, ${sDone} of ${sRows.length} completed">
+      ${s.en}
+    </button>`;
+  };
+  const parshaRow = (r, i) => {
+    const s = state(r.id);
+    const isDone = complete(s);
+    const isCur = inThisCycle && weeklyRows.some(w => w.id === r.id);
+    const isSel = r.id === item.id;
+    const numSteps = steps(s);
+    const fraction = aliyahSteps(s, commentaryOf(r.id)) / 21;
+    const isPartial = fraction > 0 && !isDone;
+    const st = isDone ? 'Completed' : isPartial ? `${numSteps} of 3 done, ${readingDetail(r.id) || 'In progress'}` : 'Not started';
+    return `<button type="button" class="parsharow${isDone ? ' done' : ''}${isCur ? ' current' : ''}${isSel ? ' selected' : ''}" data-parsha="${r.id}" aria-label="${titleName(r.names)}, ${escapeHtml(st)}${isCur ? ', current parsha' : ''}${isSel ? ', selected' : ''}" aria-pressed="${isSel}" ${isCur ? 'aria-current="true"' : ''}>
+        <span class="parshanum" aria-hidden="true">${i + 1}</span>
+        <span class="parshaen"${data.naming === 'hebrew' ? ' lang="he" dir="rtl"' : ''}>${titleName(r.names)}</span>
+        <span class="parshastatus">${isCur ? '<span class="current-dot" aria-hidden="true"></span>' : ''}${isPartial ? numSteps ? `${numSteps}/3` : 'In progress' : isCur ? 'Current' : ''}</span>
+        <span class="statusring ${isDone ? 'complete' : isPartial ? 'partial' : 'empty'}" style="--progress:${fraction * 100}%" aria-hidden="true">${isDone ? check : ''}</span>
+      </button>`;
+  };
+  const readings = ['mikra1', 'mikra2', ...listedCommentaries(p, choiceOf(item.id))];
+  const pieces = {
+    '.reading-card-heading': heading, '.parsha-meter': () => parshaMeter(p, commentary),
+    ...Object.fromEntries(readings.map(reading => [`[data-key="block-${reading}"]`, () => readingRow(reading, item, p, expanded)])),
+    '.completion-wrap': completion, '.yearly': yearly,
+    [`[data-sefer-tab="${itemSefer}"]`]: () => seferTab(SEFARIM[itemSefer], itemSefer),
+  };
+  const rowIndex = seferRows.findIndex(r => r.id === item.id);
+  if (rowIndex >= 0) pieces['.parsharow.selected'] = () => parshaRow(item, rowIndex);
+
   const counters = ['.weeklyprogress .progressvalue', '.yearprogress .progressvalue', '.cyccount'];
   const previousCounts = counters.map(selector => document.querySelector(selector)?.textContent);
+
+  const popCounters = () => counters.forEach((selector, index) => {
+    const counter = document.querySelector(selector);
+    if (previousCounts[index] !== undefined && counter?.textContent !== previousCounts[index]) pop(counter);
+  });
+
+  // It comes and goes and holds buttons to wire, so a change to it takes a full render.
+  const catchUpMarkup = catchUp.length ? catchUpCard(catchUp, item) : '';
+  const drawing = `${key}:${readings}:${viewSefer}:${new Date().toDateString()}`;
+  if (checksOnly && storageOK && drawnFor === drawing && drawnCatchUp === catchUpMarkup && Object.keys(pieces).every(selector => document.querySelector(selector)) && !document.querySelector('footer .warn')) {
+    document.querySelector('#reading').classList.toggle('celebrate', celebrating);
+    for (const [selector, markup] of Object.entries(pieces)) {
+      const html = markup();
+      if (drawn.get(selector) === html) continue;
+      morphElement(document.querySelector(selector), html);
+      drawn.set(selector, html);
+    }
+    document.querySelector('.cyccount').textContent = `${seferDone}/${seferRows.length}`;
+    popCounters();
+    drawUndoToast();
+    return;
+  }
+  drawnFor = drawing;
+  drawnCatchUp = catchUpMarkup;
+  drawn = new Map(Object.entries(pieces).map(([selector, markup]) => [selector, markup()]));
 
   morph(document.querySelector('#app'), shell('#reading', 'Skip to progress', `
     <main data-key="tracker">
@@ -331,34 +420,17 @@ function render() {
 
       <div class="cards">
         <section class="card${celebrating ? ' celebrate' : ''}" id="reading" aria-label="Shnayim Mikra for ${titleName(item.names)}">
-          <div class="reading-card-heading"><h2>Progress</h2><span>${steps(p)} of 3</span></div>
-          ${parshaMeter(p, commentary)}
+          ${drawn.get('.reading-card-heading')}
+          ${drawn.get('.parsha-meter')}
           ${isDoubleWeek ? '<p class="aliyah-note">Aliyos follow each parsha separately.</p>' : ''}
           <ol class="reads">
-            ${readingRow('mikra1', item, p, expanded)}
-            ${readingRow('mikra2', item, p, expanded)}
-            ${listedCommentaries(p, choiceOf(item.id)).map(reading => readingRow(reading, item, p, expanded)).join('')}
+            ${readings.map(reading => drawn.get(`[data-key="block-${reading}"]`)).join('')}
           </ol>
-          <div class="completion-wrap${celebrating ? ' show' : ''}"><p class="completion-feedback" role="status">${celebrating ? `${check}<span>Yasher koach! Parsha complete.</span>` : ''}</p></div>
+          ${drawn.get('.completion-wrap')}
         </section>
 
         <div class="sidecol">
-          <section class="card yearly" aria-label="Yearly progress">
-            ${inThisCycle ? `<div class="weeklyprogress" aria-label="This week's progress">
-              <div class="progressheading"><h2 class="kicker">This week</h2><p class="progressvalue">${weeklySteps}<span> / ${weeklyTotal}</span></p></div>
-              <div class="weeksegments" style="--weekly-steps:${weeklyTotal}" role="img" aria-label="${weeklySteps} of ${weeklyTotal} completed for ${titleName(weeklyNames)}">${Array.from({ length: weeklyTotal }, (_, i) => `<span class="${weeklySteps > i ? 'filled' : ''}"></span>`).join('')}</div>
-              <p class="bigsub">${titleName(weeklyNames)}</p>
-              ${weeklyRows.map(row => {
-                const detail = readingDetail(row.id);
-                return detail ? `<p class="weekly-detail">${weeklyRows.length > 1 ? `${titleName(row.names)}: ` : ''}${escapeHtml(detail)}</p>` : '';
-              }).join('')}
-            </div>` : ''}
-            <div class="yearprogress">
-              <div class="progressheading"><h2 class="kicker">${inThisCycle ? 'This year' : 'This cycle'}</h2><p class="progressvalue bignum">${done}<span> / ${rows.length}</span></p></div>
-              <div class="bar" role="img" aria-label="${done} of ${rows.length} parshiyos completed"><div style="width:${rows.length ? Math.round((done / rows.length) * 100) : 0}%"></div></div>
-              <p class="bigsub">Parshiyos completed</p>
-            </div>
-          </section>
+          ${drawn.get('.yearly')}
 
           <section class="card shabbos" aria-label="${summary.title}">
             <h2 class="kicker">${summary.title}</h2>
@@ -368,19 +440,12 @@ function render() {
         </div>
       </div>
 
-      ${catchUp.length ? catchUpCard(catchUp, item) : ''}
+      ${catchUpMarkup}
 
       <section class="card cycle" aria-label="The yearly cycle">
         <nav class="sefertabs" aria-label="Torah Books" style="--active:${viewSefer}">
           <span class="tabpill" aria-hidden="true"></span>
-          ${SEFARIM.map((s, i) => {
-            const isCurrent = i === viewSefer;
-            const sRows = rows.filter(r => seferOf(r.id) === i);
-            const sDone = sRows.filter(r => complete(state(r.id))).length;
-            return `<button type="button" class="sefertab${isCurrent ? ' active' : ''}"${data.naming === 'hebrew' ? ' lang="he"' : ''} data-sefer-tab="${i}" aria-pressed="${isCurrent}" aria-label="${s.en}, ${sDone} of ${sRows.length} completed">
-              ${s.en}
-            </button>`;
-          }).join('')}
+          ${SEFARIM.map(seferTab).join('')}
         </nav>
 
         <div class="cyclesub">
@@ -389,24 +454,7 @@ function render() {
         </div>
 
         <ol class="parshalist" aria-label="Parshiyos in ${SEFARIM[viewSefer].en}">
-          ${seferRows.map((r, i) => {
-            const s = state(r.id);
-            const isDone = complete(s);
-            const isCur = inThisCycle && weeklyRows.some(w => w.id === r.id);
-            const isSel = r.id === item.id;
-            const numSteps = steps(s);
-            const fraction = aliyahSteps(s, commentaryOf(r.id)) / 21;
-            const isPartial = fraction > 0 && !isDone;
-            const st = isDone ? 'Completed' : isPartial ? `${numSteps} of 3 done, ${readingDetail(r.id) || 'In progress'}` : 'Not started';
-            return `<li>
-              <button type="button" class="parsharow${isDone ? ' done' : ''}${isCur ? ' current' : ''}${isSel ? ' selected' : ''}" data-parsha="${r.id}" aria-label="${titleName(r.names)}, ${escapeHtml(st)}${isCur ? ', current parsha' : ''}${isSel ? ', selected' : ''}" aria-pressed="${isSel}" ${isCur ? 'aria-current="true"' : ''}>
-                <span class="parshanum" aria-hidden="true">${i + 1}</span>
-                <span class="parshaen"${data.naming === 'hebrew' ? ' lang="he" dir="rtl"' : ''}>${titleName(r.names)}</span>
-                <span class="parshastatus">${isCur ? '<span class="current-dot" aria-hidden="true"></span>' : ''}${isPartial ? numSteps ? `${numSteps}/3` : 'In progress' : isCur ? 'Current' : ''}</span>
-                <span class="statusring ${isDone ? 'complete' : isPartial ? 'partial' : 'empty'}" style="--progress:${fraction * 100}%" aria-hidden="true">${isDone ? check : ''}</span>
-              </button>
-            </li>`;
-          }).join('')}
+          ${seferRows.map((row, index) => `<li>${parshaRow(row, index)}</li>`).join('')}
         </ol>
 
       </section>
@@ -414,11 +462,9 @@ function render() {
       ${storageOK ? '' : '<footer><span class="warn">Progress could not be saved. Check browser storage.</span></footer>'}
     </main>`));
 
-  counters.forEach((selector, index) => {
-    const counter = document.querySelector(selector);
-    if (previousCounts[index] !== undefined && counter?.textContent !== previousCounts[index]) pop(counter);
-  });
+  popCounters();
   wire(rows, item);
+  reader.preload(item.id);
   if (!user && signInError) {
     signInError = false;
     authDialog();
@@ -577,7 +623,7 @@ function wire(rows, item) {
     const undoHint = !bulk ? '' : offerUndo(item.id, previous, patch, `${readingLabel(reading)} ${readingComplete(state(item.id), reading) ? 'marked' : 'cleared'}`, `#${focusId}`);
     completedFeedback = !wasComplete && complete(state(item.id)) ? viewKey(item.id) : null;
     bulkReading = bulk ? reading : null;
-    render();
+    render({ checksOnly: true });
     bulkReading = null;
     const control = document.getElementById(focusId);
     control?.focus({ preventScroll: true });
@@ -598,7 +644,7 @@ function wire(rows, item) {
     const expanded = expandedReadings.get(viewKey(item.id));
     if (expanded.has(reading)) expanded.delete(reading);
     else expanded.add(reading);
-    render();
+    render({ checksOnly: true });
     document.getElementById(`expand-${reading}`).focus({ preventScroll: true });
   });
   document.querySelectorAll('button[data-reading]').forEach(button => button.onclick = () => {

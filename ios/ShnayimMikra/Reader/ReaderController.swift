@@ -26,6 +26,7 @@ final class ReaderController {
     @ObservationIgnored private unowned let app: AppModel
     @ObservationIgnored private let store: ReaderStore
     @ObservationIgnored private let library: TextLibrary
+    @ObservationIgnored private let textDirectory: URL
     @ObservationIgnored private var opening = true
     @ObservationIgnored private var saveTimer: Task<Void, Never>?
     @ObservationIgnored private var dirty = false
@@ -50,7 +51,8 @@ final class ReaderController {
         self.app = app
         store = app.places
         let base = Bundle.main.resourceURL ?? Bundle.main.bundleURL
-        library = TextLibrary(directory: base.appendingPathComponent("chumash/v2", isDirectory: true))
+        textDirectory = base.appendingPathComponent("chumash/v2", isDirectory: true)
+        library = TextLibrary(directory: textDirectory)
     }
 
     var parsha: ParshaText? {
@@ -85,6 +87,16 @@ final class ReaderController {
         saveNote = ""
         load(item.id)
         scrollRequest += 1
+    }
+
+    /// Reads a parsha ahead of time, so opening the Chumash tab doesn't wait for it.
+    func preload(_ id: String) {
+        guard library.peek(id) == nil else { return }
+        let directory = textDirectory
+        Task { [weak self] in
+            let parsha = await Task.detached(priority: .utility) { try? readParsha(id, in: directory) }.value
+            if let parsha { self?.library.keep(parsha) }
+        }
     }
 
     private func load(_ id: String) {

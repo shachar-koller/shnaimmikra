@@ -125,6 +125,13 @@ public func resolveParsha(_ data: Data, id: String) throws -> ParshaText {
     return ParshaText(id: id, book: raw["book"]?.string ?? "", aliyot: aliyot)
 }
 
+/// Reads one parsha from a text folder. Safe to call from any thread.
+public func readParsha(_ id: String, in directory: URL) throws -> ParshaText {
+    let url = directory.appendingPathComponent("\(textSlug(id)).json")
+    guard let data = try? Data(contentsOf: url) else { throw TextError(message: "The text of this parsha is missing from the app.") }
+    return try resolveParsha(data, id: id)
+}
+
 /// Reads parshiyos from the app's bundled text folder, once each.
 public final class TextLibrary {
     private let directory: URL
@@ -136,10 +143,13 @@ public final class TextLibrary {
 
     public func load(_ id: String) throws -> ParshaText {
         if let known = memory[id] { return known }
-        let url = directory.appendingPathComponent("\(textSlug(id)).json")
-        guard let data = try? Data(contentsOf: url) else { throw TextError(message: "The text of this parsha is missing from the app.") }
-        let parsha = try resolveParsha(data, id: id)
+        let parsha = try readParsha(id, in: directory)
         memory[id] = parsha
         return parsha
+    }
+
+    /// Adds a parsha that was read elsewhere, such as in the background.
+    public func keep(_ parsha: ParshaText) {
+        if memory[parsha.id] == nil { memory[parsha.id] = parsha }
     }
 }

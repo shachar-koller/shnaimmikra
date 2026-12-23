@@ -30,6 +30,12 @@ const noOverflow = page => page.evaluate(() => document.documentElement.scrollWi
 
 let text;
 
+/** The tracker fetches its parsha early, so a test that changes that response starts again without it. */
+async function coldStart(page) {
+  await page.evaluate(() => caches.delete('chumash-text-v2'));
+  await page.reload();
+}
+
 test.beforeEach(async ({ page }) => {
   await page.clock.setFixedTime(new Date('2026-10-11T12:00:00Z'));
   await page.addInitScript(() => localStorage.setItem('shnaim-mikra-guest-choice', 'true'));
@@ -111,6 +117,7 @@ test.describe('the three modes', () => {
     raw.torah[0] = ['1:1', '<img src=x onerror="window.injected=1">'];
     raw.onkelos[0] = ['1:1', [['script', 'window.injected=2'], ['note', '<b>bold</b>']]];
     await page.route('**/chumash/v2/noach.json', route => route.fulfill({ json: raw }));
+    await coldStart(page);
     await page.locator('#chumash').click();
     await expect(page.locator('.pasuk').first()).toContainText('<img src=x');
     await expect(page.locator('.pasuk img, .pasuk script, .pasuk b')).toHaveCount(0);
@@ -119,6 +126,7 @@ test.describe('the three modes', () => {
 
   test('a pasuk missing on one side says so, and no other pasuk takes its place', async ({ page }) => {
     await page.route('**/chumash/v2/noach.json', route => route.fulfill({ json: parshaFixture('Noach', { missingTargum: ['1:2'], missingTorah: ['1:3'] }) }));
+    await coldStart(page);
     await page.locator('#chumash').click();
     const groups = page.locator('.flow .pasuk');
     await expect(groups.nth(1).locator('.pasuk-text')).toHaveText([torahWord('1:2'), torahWord('1:2')]);
@@ -293,7 +301,7 @@ test.describe('keeping the place', () => {
   test('a reader font that arrives late does not lose the place', async ({ page }) => {
     let releaseFont;
     const held = new Promise(resolve => { releaseFont = resolve; });
-    await page.route('**/fonts/*.woff2', async route => { await held; await route.fallback(); });
+    await page.route('**/fonts/noto-serif-hebrew-*.woff2', async route => { await held; await route.fallback(); });
     await page.evaluate(([key]) => localStorage.setItem(key, JSON.stringify({ aliyah: 1, ref: '2:1', part: 'targum', end: false })), [positionKey('Noach')]);
     await page.reload();
     await page.locator('#chumash').click();
@@ -333,6 +341,7 @@ test.describe('keeping the place', () => {
 
   test('a late response for an earlier parsha cannot replace the newer choice', async ({ page }) => {
     const releaseNoach = text.hold('noach');
+    await coldStart(page);
     await page.locator('#chumash').click();
     await expect(page.locator('#reader-loading')).toBeVisible();
     await page.locator('#reader-parsha').selectOption('Vayera');
@@ -760,6 +769,7 @@ test.describe('loading and offline', () => {
   test('loading and a failure keep the choice, and retrying restores the saved place', async ({ page }) => {
     await page.evaluate(([key]) => localStorage.setItem(key, JSON.stringify({ aliyah: 1, ref: '2:1', part: 'targum', end: false })), [positionKey('Noach')]);
     const release = text.hold('noach');
+    await coldStart(page);
     await page.locator('#chumash').click();
     await expect(page.locator('#reader-loading')).toHaveText('Loading Noach…');
     await expect(location(page)).toHaveText('Aliyah 2');
@@ -780,6 +790,7 @@ test.describe('loading and offline', () => {
   test('a page that is not text, or text for another parsha, is reported and not cached', async ({ page }) => {
     await page.route('**/chumash/v2/noach.json', route => route.fulfill({ contentType: 'text/html', body: '<!doctype html><title>App</title>' }));
     await page.route('**/chumash/v2/vayera.json', route => route.fulfill({ json: parshaFixture('Noach') }));
+    await coldStart(page);
     await page.locator('#chumash').click();
     await expect(page.locator('#reader-error')).toContainText('couldn’t be read');
     await page.locator('#reader-parsha').selectOption('Vayera');
